@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WebWallpaper demo</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1020; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .label {
+    position: fixed; right: 24px; bottom: 56px;
+    font: 500 14px/1.4 system-ui, sans-serif; color: rgba(255,255,255,.55);
+    text-align: right; pointer-events: none;
+  }
+  .label b { display: block; font-size: 20px; color: rgba(255,255,255,.8); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="label"><b>WebWallpaper</b>Pick a theme from the tray icon</div>
+<script>
+  // Soft drifting light blobs: a cheap 2D canvas scene that runs everywhere.
+  const c = document.getElementById('c');
+  const g = c.getContext('2d');
+  const blobs = Array.from({ length: 7 }, (_, i) => ({
+    hue: 190 + i * 22, r: 0.25 + Math.random() * 0.25,
+    sx: 0.00007 + Math.random() * 0.00012, sy: 0.00005 + Math.random() * 0.0001,
+    px: Math.random() * 6.28, py: Math.random() * 6.28,
+  }));
+  function size() {
+    const d = window.devicePixelRatio || 1;
+    c.width = innerWidth * d; c.height = innerHeight * d;
+  }
+  addEventListener('resize', size); size();
+  function frame(t) {
+    const w = c.width, h = c.height, m = Math.max(w, h);
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = '#0b1020'; g.fillRect(0, 0, w, h);
+    g.globalCompositeOperation = 'lighter';
+    for (const b of blobs) {
+      const x = w * (0.5 + 0.42 * Math.sin(t * b.sx + b.px));
+      const y = h * (0.5 + 0.42 * Math.cos(t * b.sy + b.py));
+      const grad = g.createRadialGradient(x, y, 0, x, y, m * b.r);
+      grad.addColorStop(0, `hsla(${b.hue}, 80%, 60%, .35)`);
+      grad.addColorStop(1, `hsla(${b.hue}, 80%, 50%, 0)`);
+      g.fillStyle = grad; g.fillRect(0, 0, w, h);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>
