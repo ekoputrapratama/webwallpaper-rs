@@ -1,0 +1,21 @@
+use std::env;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-changed=windows/app.manifest");
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if os == "windows" && target_env == "msvc" {
+        // Embed windows/app.manifest (Windows 8+ support, per-monitor DPI).
+        // The 24H2 desktop layer needs it; see src/platform/win32/desktop.rs.
+        let manifest =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("windows/app.manifest");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+    } else if os == "windows" {
+        println!("cargo:warning=building without the app manifest; use the MSVC toolchain for Windows 11 24H2 support");
+    }
+}

@@ -1,0 +1,75 @@
+//! User settings, stored as JSON in the platform config folder
+//! (`%APPDATA%\webwallpaper\config.json` on Windows,
+//! `~/.config/webwallpaper/config.json` on Linux).
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// A web address to show. Wins over `theme` when both are set.
+    pub url: String,
+    /// The id (folder name) of an installed theme.
+    pub theme: String,
+    /// Let videos and audio start without a click.
+    pub autoplay: bool,
+    /// Windows only: how to find the layer behind the icons.
+    /// `auto`, `classic` (Windows 10 / 11 before 24H2) or `raised` (Windows 11 24H2+).
+    pub windows_mode: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            theme: String::new(),
+            autoplay: true,
+            windows_mode: "auto".into(),
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("webwallpaper")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let path = config_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
+                log::warn!("ignoring unreadable config {}: {err}", path.display());
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        }
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        fs::create_dir_all(config_dir())?;
+        fs::write(config_path(), serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let cfg: Config = serde_json::from_str(r#"{"theme":"sakura"}"#).unwrap();
+        assert_eq!(cfg.theme, "sakura");
+        assert!(cfg.autoplay);
+        assert_eq!(cfg.windows_mode, "auto");
+    }
+}
