@@ -75,10 +75,46 @@ On KDE Plasma, the [webwallpaper-kde](https://github.com/ekoputrapratama/webwall
 plugin integrates more tightly (it's a real Plasma wallpaper); this app is for
 the other desktops and for X11.
 
-## Using it
+## The WebWallpaper window
+
+Click the tray icon (or choose **Open WebWallpaper…** from its menu, or start
+the app again) to open the window. It opens by itself the first time.
+
+- **Browse:** the themes published on the WebWallpaper website. Search by
+  name, author or tag, install with one click, then **Apply**.
+- **Installed:** your themes. Apply or remove them, or install a theme `.zip`
+  from a file.
+- **Settings:** mute sound, zoom, show any web page instead of a theme, start
+  when you sign in, and on Windows pause while a full-screen app or game is in
+  front and pick the desktop layer mode. Changes apply right away.
+
+Closing the window keeps the wallpaper running; quit from the tray menu.
+
+### Connecting to the theme store
+
+The store reads the website's public Firestore catalog, so the app needs the
+same Firebase settings as the website:
+
+- **GitHub builds:** add `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID` and
+  (if you use a named database) `FIREBASE_DATABASE_ID` as repository secrets
+  under *Settings → Secrets and variables → Actions*. The build bakes them in.
+- **Your own build:** set those variables before `cargo build`, or put them in
+  a `.env` file in the settings folder (`%APPDATA%\webwallpaper\.env` or
+  `~/.config/webwallpaper/.env`):
+
+  ```ini
+  FIREBASE_API_KEY=...
+  FIREBASE_PROJECT_ID=...
+  ```
+
+Without them everything else works, and the Browse tab says the store isn't set up.
+
+## Command line
 
 ```text
-webwallpaper                    Run with the saved settings
+webwallpaper                    Run with the saved settings (opens the
+                                window if it's already running)
+webwallpaper --open             Also open the window
 webwallpaper --theme <id>       Show an installed theme (and remember it)
 webwallpaper --url <address>    Show a web page (and remember it)
 webwallpaper --install <zip>    Install a theme .zip, then show it
@@ -86,8 +122,8 @@ webwallpaper --list             List installed themes and where they live
 webwallpaper --diagnose         Print the desktop window layout
 ```
 
-The tray menu switches themes, reloads the page, opens the themes folder and
-quits.
+The tray menu opens the window, switches themes, reloads the page, opens the
+themes folder and quits.
 
 ### Where things live
 
@@ -140,7 +176,6 @@ full notes. In short:
 
 ## Not done yet
 
-- Pausing while a full-screen app or game runs
-- Start with Windows / log-in
-- Browsing and installing from the online theme store
+- Pausing during full-screen apps on Linux
+- Likes and download counts from the app (the store only allows signed-in users to change them)
 - Per-monitor themes

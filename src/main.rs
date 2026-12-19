@@ -2,11 +2,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod config;
 mod content;
 mod platform;
+mod store;
 mod themes;
 mod tray;
+mod ui;
 
 use anyhow::{bail, Result};
 
@@ -16,7 +19,9 @@ const HELP: &str = "\
 webwallpaper - a web page or WebGL theme as your desktop background
 
 USAGE:
-  webwallpaper                    Run with the saved settings
+  webwallpaper                    Run with the saved settings (opens the
+                                  window if it's already running)
+  webwallpaper --open             Also open the theme store and settings window
   webwallpaper --theme <id>       Show an installed theme (and remember it)
   webwallpaper --url <address>    Show a web page (and remember it)
   webwallpaper --install <zip>    Install a theme .zip, then show it
@@ -36,6 +41,7 @@ struct Args {
     install: Option<String>,
     windows_mode: Option<String>,
     list: bool,
+    open: bool,
     diagnose: bool,
     help: bool,
 }
@@ -60,6 +66,7 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args> {
                 args.windows_mode = Some(v);
             }
             "--list" | "-l" => args.list = true,
+            "--open" | "--settings" => args.open = true,
             "--diagnose" => args.diagnose = true,
             "--help" | "-h" => args.help = true,
             other => bail!("unknown option {other:?} (try --help)"),
@@ -87,6 +94,8 @@ fn real_main() -> Result<()> {
         platform::diagnose();
         return Ok(());
     }
+    // The first run opens the window, so people find the store and settings.
+    let first_run = !config::config_path().exists();
     let mut cfg = Config::load();
     let mut changed = false;
     if let Some(zip) = &args.install {
@@ -114,7 +123,7 @@ fn real_main() -> Result<()> {
         cfg.windows_mode = mode.clone();
         changed = true;
     }
-    if changed {
+    if changed || first_run {
         if let Err(err) = cfg.save() {
             log::warn!("couldn't save settings: {err:#}");
         }
@@ -130,7 +139,7 @@ fn real_main() -> Result<()> {
         return Ok(());
     }
 
-    platform::run(app::App::new(cfg))
+    platform::run(app::App::new(cfg), args.open || first_run)
 }
 
 #[cfg(test)]
@@ -149,5 +158,6 @@ mod tests {
         assert!(p(&["--windows-mode", "sideways"]).is_err());
         assert!(p(&["--url"]).is_err());
         assert!(p(&["--bogus"]).is_err());
+        assert!(p(&["--open"]).unwrap().open);
     }
 }
