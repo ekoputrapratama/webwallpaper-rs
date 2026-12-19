@@ -268,6 +268,9 @@ fn agent() -> ureq::Agent {
     let config = config.tls_config(
         ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
+            // ureq's default is its own bundled root list, which schannel
+            // rejects; use the certificates Windows itself trusts.
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build(),
     );
     config.build().into()
