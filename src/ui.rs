@@ -80,10 +80,16 @@ pub fn url() -> String {
 }
 
 /// Serves the window's page and the thumbnails of installed themes.
+/// The app icon, shown in the window's header.
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
 pub fn handle_request(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = request.uri().path();
     if path == "/" || path == "/index.html" {
         return content::respond(StatusCode::OK, "text/html", APP_HTML.as_bytes().to_vec());
+    }
+    if path == "/icon.png" {
+        return content::respond(StatusCode::OK, "image/png", APP_ICON_PNG.to_vec());
     }
     if let Some(id) = path.strip_prefix("/thumb/") {
         let id = percent_decode_str(id).decode_utf8_lossy().to_string();
@@ -529,5 +535,9 @@ mod tests {
         let resp = handle_request(req);
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(std::str::from_utf8(resp.body()).unwrap().contains("__ww"));
+        let icon = url().replace("index.html", "icon.png");
+        let resp = handle_request(Request::builder().uri(icon).body(Vec::new()).unwrap());
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.body().starts_with(b"\x89PNG"));
     }
 }
