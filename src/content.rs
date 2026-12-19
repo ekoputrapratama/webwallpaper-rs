@@ -30,16 +30,35 @@ pub enum Content {
 impl Content {
     /// Picks what to show from the config. A theme that's no longer installed falls back to the demo.
     pub fn from_config(cfg: &Config) -> Self {
-        if !cfg.url.trim().is_empty() {
-            return Content::Url(cfg.url.trim().to_string());
+        Self::from_choice(&cfg.url, &cfg.theme).unwrap_or(Content::Demo)
+    }
+
+    /// What screen `index` shows: its own choice, or else the main one.
+    pub fn for_screen(cfg: &Config, index: usize) -> Self {
+        cfg.screens
+            .get(index)
+            .filter(|s| s.is_set())
+            .and_then(|s| {
+                if s.demo {
+                    Some(Content::Demo)
+                } else {
+                    Self::from_choice(&s.url, &s.theme)
+                }
+            })
+            .unwrap_or_else(|| Self::from_config(cfg))
+    }
+
+    fn from_choice(url: &str, theme: &str) -> Option<Self> {
+        if !url.trim().is_empty() {
+            return Some(Content::Url(url.trim().to_string()));
         }
-        if !cfg.theme.is_empty() {
-            match themes::find_theme(&cfg.theme) {
-                Some(t) => return Content::Theme(t),
-                None => log::warn!("theme {:?} isn't installed, showing the demo", cfg.theme),
+        if !theme.is_empty() {
+            match themes::find_theme(theme) {
+                Some(t) => return Some(Content::Theme(t)),
+                None => log::warn!("theme {theme:?} isn't installed, showing the demo"),
             }
         }
-        Content::Demo
+        None
     }
 
     pub fn label(&self) -> String {
@@ -50,12 +69,13 @@ impl Content {
         }
     }
 
-    /// The address to load in the web view.
-    pub fn start_url(&self) -> String {
+    /// The address to load in screen `index`'s web view. Each screen gets its
+    /// own host (`s0.localhost`, `s1.localhost`, ...) so they can show different themes.
+    pub fn start_url(&self, index: usize) -> String {
         match self {
             Content::Url(u) => u.clone(),
-            Content::Theme(t) => protocol_url(&t.entry),
-            Content::Demo => protocol_url("index.html"),
+            Content::Theme(t) => screen_url(index, &t.entry),
+            Content::Demo => screen_url(index, "index.html"),
         }
     }
 
@@ -68,8 +88,28 @@ impl Content {
 }
 
 /// URL of `path` inside the served theme, in the form each platform's web view expects.
+#[cfg(test)]
 pub fn protocol_url(path: &str) -> String {
     scheme_url(PROTOCOL, path)
+}
+
+/// URL of `path` inside what screen `index` shows.
+pub fn screen_url(index: usize, path: &str) -> String {
+    let path = path.trim_start_matches('/');
+    if cfg!(windows) {
+        format!("http://{PROTOCOL}.s{index}.localhost/{path}")
+    } else {
+        format!("{PROTOCOL}://s{index}.localhost/{path}")
+    }
+}
+
+/// The screen a request is for, from its host (`s1.localhost` -> 1).
+fn screen_of(host: Option<&str>) -> Option<usize> {
+    host?
+        .strip_suffix(".localhost")?
+        .strip_prefix('s')?
+        .parse()
+        .ok()
 }
 
 /// URL of `path` under any of our custom protocols.
@@ -89,25 +129,46 @@ enum Root {
     Demo,
 }
 
+#[derive(Debug, Clone)]
+struct Roots {
+    /// For `localhost` and screens without an entry.
+    main: Root,
+    screens: Vec<Root>,
+}
+
 /// Shared by every web view, so switching theme from the tray needs no rebuild.
+/// Requests are routed by host: `s1.localhost` is screen 1.
 #[derive(Clone)]
 pub struct Server {
-    root: Arc<RwLock<Root>>,
+    roots: Arc<RwLock<Roots>>,
 }
 
 impl Server {
     pub fn new(content: &Content) -> Self {
         Self {
-            root: Arc::new(RwLock::new(content.root())),
+            roots: Arc::new(RwLock::new(Roots {
+                main: content.root(),
+                screens: Vec::new(),
+            })),
         }
     }
 
-    pub fn set_content(&self, content: &Content) {
-        *self.root.write().unwrap() = content.root();
+    /// Sets the main content and what each screen shows.
+    pub fn set_contents(&self, main: &Content, screens: &[Content]) {
+        *self.roots.write().unwrap() = Roots {
+            main: main.root(),
+            screens: screens.iter().map(Content::root).collect(),
+        };
     }
 
     pub fn handle(&self, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-        let root = self.root.read().unwrap().clone();
+        let root = {
+            let roots = self.roots.read().unwrap();
+            screen_of(request.uri().host())
+                .and_then(|i| roots.screens.get(i))
+                .unwrap_or(&roots.main)
+                .clone()
+        };
         let path = request.uri().path().to_string();
         match root {
             Root::Demo => match path.trim_start_matches('/') {
@@ -204,7 +265,7 @@ mod tests {
             entry: "index.html".into(),
             dir: tmp.path().to_path_buf(),
         };
-        server.set_content(&Content::Theme(theme));
+        server.set_contents(&Content::Theme(theme.clone()), &[]);
         let resp = server.handle(req("index.html"));
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(&resp.body()[..], b"<b>theme</b>");
@@ -213,6 +274,80 @@ mod tests {
             server.handle(req("nope.js")).status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn routes_each_screen_to_its_own_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("index.html"), "<b>theme</b>").unwrap();
+        let theme = Theme {
+            id: "t".into(),
+            name: "T".into(),
+            description: String::new(),
+            author: String::new(),
+            version: String::new(),
+            thumbnail: String::new(),
+            entry: "index.html".into(),
+            dir: tmp.path().to_path_buf(),
+        };
+        let server = Server::new(&Content::Demo);
+        server.set_contents(&Content::Demo, &[Content::Demo, Content::Theme(theme)]);
+        let get = |i: usize| {
+            let req = Request::builder()
+                .uri(screen_url(i, "index.html").replace("http://wallpaper.", "wallpaper://"))
+                .body(Vec::new())
+                .unwrap();
+            server.handle(req).body().to_vec()
+        };
+        assert_eq!(get(1), b"<b>theme</b>");
+        assert_eq!(get(0), DEMO_HTML.as_bytes());
+        assert_eq!(
+            get(5),
+            DEMO_HTML.as_bytes(),
+            "unknown screens show the main content"
+        );
+        assert_eq!(screen_of(Some("s12.localhost")), Some(12));
+        assert_eq!(screen_of(Some("localhost")), None);
+    }
+
+    #[test]
+    fn screens_follow_the_main_choice_unless_set() {
+        use crate::config::ScreenConfig;
+        let cfg = Config {
+            url: "https://main.example".into(),
+            screens: vec![
+                ScreenConfig::default(),
+                ScreenConfig {
+                    demo: true,
+                    ..Default::default()
+                },
+                ScreenConfig {
+                    url: "https://two.example".into(),
+                    ..Default::default()
+                },
+                ScreenConfig {
+                    theme: "not-installed".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let main = Content::Url("https://main.example".into());
+        assert_eq!(Content::for_screen(&cfg, 0), main);
+        assert_eq!(Content::for_screen(&cfg, 1), Content::Demo);
+        assert_eq!(
+            Content::for_screen(&cfg, 2),
+            Content::Url("https://two.example".into())
+        );
+        assert_eq!(
+            Content::for_screen(&cfg, 3),
+            main,
+            "missing themes fall back"
+        );
+        assert_eq!(Content::for_screen(&cfg, 9), main);
+        assert!(Content::Demo
+            .start_url(1)
+            .contains("s1.localhost/index.html"));
     }
 
     #[test]

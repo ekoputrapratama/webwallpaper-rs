@@ -311,9 +311,23 @@ impl State {
         let layout = desktop::find_layout(&self.app.config.windows_mode)?;
         log::info!("desktop layout: {}", layout.name());
         self.monitor_rects = monitors();
-        let url = self.app.content.start_url();
+        self.app.set_monitors(
+            self.monitor_rects
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    format!(
+                        "Screen {} · {}×{}",
+                        i + 1,
+                        r.right - r.left,
+                        r.bottom - r.top
+                    )
+                })
+                .collect(),
+        );
         for (i, rect) in self.monitor_rects.clone().into_iter().enumerate() {
             let hwnd = create_host(&layout, &rect)?;
+            let url = self.app.screen_url(i);
             let webview = self.build_webview(hwnd, &url).inspect_err(|_| unsafe {
                 let _ = DestroyWindow(hwnd);
             })?;
@@ -471,11 +485,18 @@ impl State {
         let mut queue: std::collections::VecDeque<Effect> = effects.into();
         while let Some(effect) = queue.pop_front() {
             match effect {
-                Effect::Load(url) => self.for_each_view(|wv| {
-                    if let Err(err) = wv.load_url(&url) {
-                        log::warn!("load failed: {err}");
+                Effect::Load(target) => {
+                    for (i, s) in self.screens.iter().enumerate() {
+                        if target.is_some_and(|t| t != i) {
+                            continue;
+                        }
+                        if let Some(wv) = &s.webview {
+                            if let Err(err) = wv.load_url(&self.app.screen_url(i)) {
+                                log::warn!("load failed: {err}");
+                            }
+                        }
                     }
-                }),
+                }
                 Effect::Reload => self.for_each_view(|wv| {
                     let _ = wv.reload();
                 }),
@@ -567,12 +588,12 @@ impl State {
             match action {
                 Action::OpenWindow => self.open_window(),
                 Action::ShowTheme(id) => {
-                    let url = self.app.switch_theme(id.as_deref());
+                    self.app.switch_theme(None, id.as_deref());
                     if let Some(tray) = &self.tray {
                         tray.mark_current(&self.app);
                     }
                     let state = self.ui.state(&self.app);
-                    self.apply(vec![Effect::Load(url), state]);
+                    self.apply(vec![Effect::Load(None), state]);
                 }
                 Action::Reload => self.apply(vec![Effect::Reload]),
                 Action::OpenFolder => self.app.open_themes_folder(),

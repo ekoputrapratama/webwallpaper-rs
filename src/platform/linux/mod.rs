@@ -168,12 +168,25 @@ pub fn run(app: App, open_window: bool) -> Result<()> {
     // Leaked on purpose: it has to outlive every web view, which live until exit.
     let context: &'static mut WebContext = Box::leak(Box::new(WebContext::new(Some(data_dir))));
 
-    let start_url = app.content.start_url();
+    // Number screens left to right, as the window's screen picker shows them.
+    let mut monitors: Vec<gdk::Monitor> = (0..display.n_monitors())
+        .filter_map(|i| display.monitor(i))
+        .collect();
+    monitors.sort_by_key(|m| (m.geometry().x(), m.geometry().y()));
+    let mut app = app;
+    app.set_monitors(
+        monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let g = m.geometry();
+                format!("Screen {} · {}×{}", i + 1, g.width(), g.height())
+            })
+            .collect(),
+    );
+
     let mut screens = Vec::new();
-    for i in 0..display.n_monitors() {
-        let Some(monitor) = display.monitor(i) else {
-            continue;
-        };
+    for (i, monitor) in monitors.iter().enumerate() {
         let geom = monitor.geometry();
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("WebWallpaper");
@@ -183,7 +196,7 @@ pub fn run(app: App, open_window: bool) -> Result<()> {
         window.set_accept_focus(false);
 
         if let Some(layer) = &layer {
-            layer.make_background(&window, &monitor)?;
+            layer.make_background(&window, monitor)?;
         } else {
             window.set_type_hint(gdk::WindowTypeHint::Desktop);
             window.set_keep_below(true);
@@ -196,7 +209,7 @@ pub fn run(app: App, open_window: bool) -> Result<()> {
         window.add(&container);
 
         let mut builder = WebViewBuilder::new_with_web_context(context)
-            .with_url(&start_url)
+            .with_url(app.screen_url(i))
             .with_autoplay(app.config.autoplay);
         if screens.is_empty() {
             // The scheme belongs to the shared context, so register it once.
@@ -285,12 +298,12 @@ impl State {
             match action {
                 Action::OpenWindow => self.open_window(),
                 Action::ShowTheme(id) => {
-                    let url = self.app.switch_theme(id.as_deref());
+                    self.app.switch_theme(None, id.as_deref());
                     if let Some(tray) = &self.tray {
                         tray.mark_current(&self.app);
                     }
                     let state = self.ui.state(&self.app);
-                    self.apply(vec![Effect::Load(url), state]);
+                    self.apply(vec![Effect::Load(None), state]);
                 }
                 Action::Reload => self.apply(vec![Effect::Reload]),
                 Action::OpenFolder => self.app.open_themes_folder(),
@@ -381,10 +394,12 @@ impl State {
         let mut queue: std::collections::VecDeque<Effect> = effects.into();
         while let Some(effect) = queue.pop_front() {
             match effect {
-                Effect::Load(url) => {
-                    for s in &self.screens {
-                        if let Err(err) = s.webview.load_url(&url) {
-                            log::warn!("load failed: {err}");
+                Effect::Load(target) => {
+                    for (i, s) in self.screens.iter().enumerate() {
+                        if target.is_none_or(|t| t == i) {
+                            if let Err(err) = s.webview.load_url(&self.app.screen_url(i)) {
+                                log::warn!("load failed: {err}");
+                            }
                         }
                     }
                 }
