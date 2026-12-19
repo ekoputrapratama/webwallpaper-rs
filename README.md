@@ -41,6 +41,9 @@ WebView2 is missing, install the *Evergreen Runtime* from Microsoft.
 
    A debug build (`cargo run`) keeps a console window open with the logs,
    which is handy while testing. Add `$env:RUST_LOG="debug"` for more detail.
+   Every build also writes its log to `webwallpaper.log` next to the settings
+   (`%APPDATA%\webwallpaper\webwallpaper.log` on Windows,
+   `~/.config/webwallpaper/webwallpaper.log` on Linux).
 
 ### If nothing shows on the desktop
 
@@ -94,11 +97,15 @@ same thing everywhere. Screens are numbered left to right.
 
 Closing the window keeps the wallpaper running; quit from the tray menu.
 
-**Pause during full-screen apps** (Windows): when the app in front fills a
-screen, that screen's wallpaper is replaced by a still picture of itself (also
-saved as `%TEMP%\webwallpaper\screen-N.png`) and the page is suspended, so it
-uses no CPU or GPU. It comes back live when the full-screen app closes or
-loses focus. Your Windows wallpaper setting isn't changed.
+**Pause during full-screen apps** (Windows): when an app window fills a
+screen (a game, a full-screen video, or a window maximized over an auto-hidden
+taskbar), that screen's wallpaper is replaced by a still picture of itself
+(also saved as `%TEMP%\webwallpaper\screen-N.png`) and the page is suspended,
+so it uses no CPU or GPU. The app doesn't need to be the active one, so a
+video left full screen on one monitor pauses that monitor while you work on
+the other. The wallpaper comes back live when the window closes, shrinks or is
+minimized. Your Windows wallpaper setting isn't changed. The log file records
+which window covered each screen.
 
 ### Connecting to the theme store
 

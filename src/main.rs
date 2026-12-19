@@ -76,11 +76,56 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args> {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    init_logging();
     if let Err(err) = real_main() {
         eprintln!("webwallpaper: {err:#}");
         platform::show_error(&format!("{err:#}"));
         std::process::exit(1);
+    }
+}
+
+/// Logs to stderr and to `webwallpaper.log` next to the settings file, since
+/// the Windows build has no console. Runs append to the file; it starts over
+/// once it passes 1 MB.
+fn init_logging() {
+    let mut builder =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if let Some(file) = open_log_file() {
+        builder.target(env_logger::Target::Pipe(Box::new(Tee(file))));
+    }
+    builder.init();
+}
+
+pub fn log_path() -> std::path::PathBuf {
+    config::config_dir().join("webwallpaper.log")
+}
+
+fn open_log_file() -> Option<std::fs::File> {
+    let path = log_path();
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(!too_big)
+        .write(true)
+        .truncate(too_big)
+        .open(&path)
+        .ok()
+}
+
+/// Writes every log line to the file and to stderr.
+struct Tee(std::fs::File);
+
+impl std::io::Write for Tee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        self.0.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stderr().flush();
+        self.0.flush()
     }
 }
 
@@ -139,6 +184,7 @@ fn real_main() -> Result<()> {
         return Ok(());
     }
 
+    log::info!("WebWallpaper {} starting", env!("CARGO_PKG_VERSION"));
     platform::run(app::App::new(cfg), args.open || first_run)
 }
 
