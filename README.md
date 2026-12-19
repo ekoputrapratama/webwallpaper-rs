@@ -21,9 +21,11 @@ themes from the WebWallpaper store work as they are.
 
 ### Get a build
 
-Every push builds a ready-to-run zip in GitHub Actions: open the latest run
-under **Actions**, then download **webwallpaper-windows-x64**. Unzip it
-anywhere and run `webwallpaper.exe`. A tray icon appears; right-click it to
+Released versions are on the **Releases** page as
+`webwallpaper-vX.Y.Z-windows-x64.zip` (and `-linux-x64.tar.gz` for Linux).
+Between releases, every push builds a ready-to-run zip in GitHub Actions: open
+the latest run under **Actions**, then download **webwallpaper-windows-x64**.
+Unzip it anywhere and run `webwallpaper.exe`. A tray icon appears; right-click it to
 pick a theme or quit.
 
 WebView2 comes with Windows 11 and current Windows 10. If the app says
@@ -77,6 +79,45 @@ cargo run --release
 On KDE Plasma, the [webwallpaper-kde](https://github.com/ekoputrapratama/webwallpaper-kde)
 plugin integrates more tightly (it's a real Plasma wallpaper); this app is for
 the other desktops and for X11.
+
+## Making a release
+
+Push a tag that starts with `v` and holds a version number, such as `v0.2.0`:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The build workflow uses the tag as the app's version, builds both platforms
+and puts the Windows zip and the Linux tarball on a GitHub release for that
+tag, with notes made from the merged pull requests, along with the MSIX
+package. If a release for the tag
+already exists (for example one you wrote by hand), the files are added to it.
+
+### MSIX packages and the Microsoft Store
+
+Every Windows build also makes an MSIX package (the
+**webwallpaper-windows-x64-msix** artifact; on a release, the `.msix` file).
+It uses your app's identity from Partner Center (*Product management →
+Product identity*), copied into `windows/msix/identity.json`; the package has
+to match it exactly.
+
+- With a code-signing certificate in the repository's secrets,
+  `MSIX_CERTIFICATE` (the `.pfx` file as base64, e.g. from
+  `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) and
+  `MSIX_CERTIFICATE_PASSWORD`, the build makes `webwallpaper.msix`
+  (`webwallpaper-vX.Y.Z-windows-x64.msix` on a release), signed with it. It
+  installs straight from a download once Windows trusts the certificate, and
+  it can go to the Store as long as the certificate's subject is your Partner
+  Center publisher.
+- Without a certificate, it makes `webwallpaper-store.msix`, unsigned. Only
+  the Store can take it (the Store signs it on upload).
+
+Installed from a package, *Start at login* uses the package's startup task
+(also shown under *Settings → Apps → Startup*), and settings and the log live
+in the package's own copy of `%APPDATA%`. To build the packages yourself, run
+`tools/make_msix.ps1` on Windows with the Windows SDK installed.
 
 ## The WebWallpaper window
 
@@ -194,5 +235,5 @@ full notes. In short:
 ## Not done yet
 
 - Pausing during full-screen apps on Linux
-- An installer (for now, unzip and run)
+- A Linux package (for now, unpack the tarball and run)
 - Likes and download counts from the app (the store only allows signed-in users to change them)

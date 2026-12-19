@@ -1,5 +1,6 @@
 # Regenerates the app icon: python3 tools/make_icon.py <out-dir>
-# then copy app.ico to windows/, icon.png and icon-*.rgba to assets/.
+# then copy app.ico to windows/, icon.png and icon-*.rgba to assets/, and the
+# msix/ folder's PNGs to windows/msix/Assets/.
 # Draws the WebWallpaper icon: a rounded tile with an indigo-to-violet sky,
 # a soft glowing orb and two light "wave" bands, like a live wallpaper.
 import math, sys
@@ -61,3 +62,13 @@ big.resize((256, 256), Image.LANCZOS).save(f"{out}/app.ico", sizes=[(s, s) for s
 for s in (32, 64):
     open(f"{out}/icon-{s}.rgba", "wb").write(big.resize((s, s), Image.LANCZOS).tobytes())
 
+
+# MSIX package logos (windows/msix/Assets), at the sizes the manifest names.
+import os
+os.makedirs(f"{out}/msix", exist_ok=True)
+for name, size in [("StoreLogo", 50), ("Square44x44Logo", 44), ("Square71x71Logo", 71),
+                   ("Square150x150Logo", 150), ("Square310x310Logo", 310)]:
+    big.resize((size, size), Image.LANCZOS).save(f"{out}/msix/{name}.png")
+wide = Image.new("RGBA", (310, 150), (0, 0, 0, 0))
+wide.paste(big.resize((120, 120), Image.LANCZOS), (95, 15))
+wide.save(f"{out}/msix/Wide310x150Logo.png")
