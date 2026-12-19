@@ -21,9 +21,11 @@ themes from the WebWallpaper store work as they are.
 
 ### Get a build
 
-Every push builds a ready-to-run zip in GitHub Actions: open the latest run
-under **Actions**, then download **webwallpaper-windows-x64**. Unzip it
-anywhere and run `webwallpaper.exe`. A tray icon appears; right-click it to
+Released versions are on the **Releases** page as
+`webwallpaper-vX.Y.Z-windows-x64.zip` (and `-linux-x64.tar.gz` for Linux).
+Between releases, every push builds a ready-to-run zip in GitHub Actions: open
+the latest run under **Actions**, then download **webwallpaper-windows-x64**.
+Unzip it anywhere and run `webwallpaper.exe`. A tray icon appears; right-click it to
 pick a theme or quit.
 
 WebView2 comes with Windows 11 and current Windows 10. If the app says
@@ -77,6 +79,20 @@ cargo run --release
 On KDE Plasma, the [webwallpaper-kde](https://github.com/ekoputrapratama/webwallpaper-kde)
 plugin integrates more tightly (it's a real Plasma wallpaper); this app is for
 the other desktops and for X11.
+
+## Making a release
+
+Push a tag that starts with `v` and holds a version number, such as `v0.2.0`:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The build workflow uses the tag as the app's version, builds both platforms
+and puts the Windows zip and the Linux tarball on a GitHub release for that
+tag, with notes made from the merged pull requests. If a release for the tag
+already exists (for example one you wrote by hand), the files are added to it.
 
 ## The WebWallpaper window
 
