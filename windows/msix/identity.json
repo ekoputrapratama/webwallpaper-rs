@@ -1,7 +1,7 @@
 {
   "_comment": "Copy these from Partner Center: your app > Product management > Product identity. Leave them empty to build a test package.",
-  "name": "",
-  "publisher": "",
-  "publisher_display_name": "",
+  "name": "Mixaline.WebWallpaper",
+  "publisher": "CN=21A8CF7A-836D-4098-B460-D62ADAC65D12",
+  "publisher_display_name": "Mixaline",
   "display_name": "WebWallpaper"
 }
