@@ -97,15 +97,15 @@ same thing everywhere. Screens are numbered left to right.
 
 Closing the window keeps the wallpaper running; quit from the tray menu.
 
-**Pause during full-screen apps** (Windows): when an app window fills a
+**Pause during full-screen apps** (Windows): while an app window fills any
 screen (a game, a full-screen video, or a window maximized over an auto-hidden
-taskbar), that screen's wallpaper is replaced by a still picture of itself
-(also saved as `%TEMP%\webwallpaper\screen-N.png`) and the page is suspended,
-so it uses no CPU or GPU. The app doesn't need to be the active one, so a
-video left full screen on one monitor pauses that monitor while you work on
-the other. The wallpaper comes back live when the window closes, shrinks or is
-minimized. Your Windows wallpaper setting isn't changed. The log file records
-which window covered each screen.
+taskbar), the wallpaper on every screen is replaced by a still picture of
+itself (also saved as `%TEMP%\webwallpaper\screen-N.png`) and the pages are
+suspended, so they use no CPU or GPU. The app doesn't need to be the active
+one, so a video left full screen on one monitor still pauses everything. The
+wallpaper comes back live when the window closes, shrinks or is minimized.
+Your Windows wallpaper setting isn't changed. The log file records which
+window covered each screen.
 
 ### Connecting to the theme store
 

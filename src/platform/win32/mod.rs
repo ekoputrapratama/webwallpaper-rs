@@ -598,13 +598,15 @@ impl State {
         }
     }
 
-    /// Freezes each screen that a full-screen app covers, and wakes it after.
+    /// Freezes every screen while a full-screen app covers any of them, and
+    /// wakes them all after.
     fn check_fullscreen(&mut self) {
         let covered = if self.app.config.pause_fullscreen {
             pause::covered_screens(&self.monitor_rects)
         } else {
             vec![None; self.screens.len()]
         };
+        let any_covered = covered.iter().any(Option::is_some);
         let now = self.ticks;
         for (i, screen) in self.screens.iter_mut().enumerate() {
             let cover = covered.get(i).cloned().flatten().map(|c| c.what);
@@ -616,10 +618,17 @@ impl State {
                 screen.cover = cover.clone();
             }
             let Some(wv) = &screen.webview else { continue };
-            match (screen.pause, cover.is_some()) {
+            match (screen.pause, any_covered) {
                 (Pause::Live, true) => {
-                    // Use the spare picture if there is one: no waiting.
-                    if let Some(png) = screen.picture.clone() {
+                    // A hidden screen can use its spare picture at once. A
+                    // screen you can still see gets a fresh one, so it doesn't
+                    // jump back to an older frame.
+                    let spare = if cover.is_some() {
+                        screen.picture.clone()
+                    } else {
+                        None
+                    };
+                    if let Some(png) = spare {
                         match show_picture(i, screen.hwnd, &png) {
                             Ok(()) => {
                                 log::info!("screen {}: paused on its latest picture", i + 1);
