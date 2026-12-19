@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy these from Partner Center: your app > Product management > Product identity. Leave them empty to build a test package.",
+  "name": "",
+  "publisher": "",
+  "publisher_display_name": "",
+  "display_name": "WebWallpaper"
+}

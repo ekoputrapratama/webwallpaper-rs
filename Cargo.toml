@@ -36,6 +36,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_System_Com",
     "Win32_Storage_Xps",
+    "Win32_Storage_Packaging_Appx",
+    "ApplicationModel",
+    "Foundation",
 ] }
 webview2-com = "0.39"
 png = "0.18"

@@ -1,6 +1,8 @@
 //! Starting WebWallpaper when the user signs in.
 //!
-//! - Windows: a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+//! - Windows: a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
+//!   or, when installed from an MSIX package (Microsoft Store), the package's
+//!   startup task, since a packaged app's Run key isn't seen by Windows.
 //! - Linux: `~/.config/autostart/webwallpaper.desktop` (XDG autostart).
 
 use anyhow::Result;
@@ -18,6 +20,9 @@ mod imp {
     const VALUE: PCWSTR = w!("WebWallpaper");
 
     pub fn is_enabled() -> bool {
+        if packaged::is_packaged() {
+            return packaged::is_enabled();
+        }
         let mut size = 0u32;
         unsafe {
             RegGetValueW(
@@ -34,6 +39,9 @@ mod imp {
     }
 
     pub fn set(enabled: bool) -> Result<()> {
+        if packaged::is_packaged() {
+            return packaged::set(enabled);
+        }
         if enabled {
             let exe = std::env::current_exe()?;
             let cmd = format!("\"{}\"", exe.display());
@@ -58,6 +66,70 @@ mod imp {
                 Err(anyhow!(
                     "couldn't remove WebWallpaper from sign-in apps: {err:?}"
                 ))
+            }
+        }
+    }
+
+    /// The startup task declared in windows/msix/AppxManifest.xml.
+    mod packaged {
+        use anyhow::{anyhow, Result};
+        use windows::core::HSTRING;
+        use windows::ApplicationModel::{StartupTask, StartupTaskState};
+        use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+        use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+        const TASK_ID: &str = "WebWallpaperStartup";
+
+        /// True when running from an installed MSIX package.
+        pub fn is_packaged() -> bool {
+            let mut len = 0u32;
+            unsafe { GetCurrentPackageFullName(&mut len, None) != APPMODEL_ERROR_NO_PACKAGE }
+        }
+
+        /// Runs `f` on a short-lived thread of its own, so waiting for the
+        /// Windows Runtime never blocks inside the UI thread's apartment.
+        fn on_worker<T: Send + 'static>(
+            f: impl FnOnce() -> windows::core::Result<T> + Send + 'static,
+        ) -> Result<T> {
+            std::thread::spawn(move || {
+                let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let out = f();
+                if init.is_ok() {
+                    unsafe { CoUninitialize() };
+                }
+                out
+            })
+            .join()
+            .map_err(|_| anyhow!("the startup task check crashed"))?
+            .map_err(|e| anyhow!("{e}"))
+        }
+
+        fn task() -> windows::core::Result<StartupTask> {
+            StartupTask::GetAsync(&HSTRING::from(TASK_ID))?.join()
+        }
+
+        pub fn is_enabled() -> bool {
+            on_worker(|| task()?.State()).is_ok_and(|s| {
+                s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy
+            })
+        }
+
+        pub fn set(enabled: bool) -> Result<()> {
+            if !enabled {
+                return on_worker(|| task()?.Disable());
+            }
+            let state = on_worker(|| task()?.RequestEnableAsync()?.join())?;
+            match state {
+                StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+                StartupTaskState::DisabledByUser => Err(anyhow!(
+                    "WebWallpaper is turned off under Startup apps in Windows Settings; \
+                     turn it on there"
+                )),
+                StartupTaskState::DisabledByPolicy => Err(anyhow!(
+                    "your organization doesn't allow apps to start when you sign in"
+                )),
+                _ => Err(anyhow!("Windows didn't turn on starting at sign-in")),
             }
         }
     }
