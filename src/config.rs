@@ -25,6 +25,25 @@ pub struct Config {
     pub pause_fullscreen: bool,
     /// Page zoom for the wallpaper, 1.0 = 100%.
     pub zoom: f64,
+    /// Per-screen choices, numbered left to right. A screen with nothing set
+    /// shows the main choice (`url` / `theme` above).
+    pub screens: Vec<ScreenConfig>,
+}
+
+/// What one screen shows when it differs from the main choice.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ScreenConfig {
+    pub url: String,
+    pub theme: String,
+    /// The built-in demo on this screen.
+    pub demo: bool,
+}
+
+impl ScreenConfig {
+    pub fn is_set(&self) -> bool {
+        self.demo || !self.url.trim().is_empty() || !self.theme.is_empty()
+    }
 }
 
 impl Default for Config {
@@ -37,6 +56,7 @@ impl Default for Config {
             mute: false,
             pause_fullscreen: true,
             zoom: 1.0,
+            screens: Vec::new(),
         }
     }
 }

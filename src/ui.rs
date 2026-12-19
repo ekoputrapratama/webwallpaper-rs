@@ -30,8 +30,8 @@ const APP_HTML: &str = include_str!("../assets/app.html");
 /// What the platform code has to do after a message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Load this address in every wallpaper view.
-    Load(String),
+    /// Load what the app says a screen shows: one screen, or all (`None`).
+    Load(Option<usize>),
     Reload,
     Mute(bool),
     Zoom(f64),
@@ -71,6 +71,8 @@ pub struct Ui {
     /// Everything the catalog has shown so far, by document id.
     catalog: HashMap<String, StoreItem>,
     installing: HashSet<String>,
+    /// The screen a theme picked from a file goes on (`None` = all).
+    zip_screen: Option<usize>,
 }
 
 pub fn url() -> String {
@@ -114,6 +116,7 @@ impl Ui {
             wake,
             catalog: HashMap::new(),
             installing: HashSet::new(),
+            zip_screen: None,
         }
     }
 
@@ -129,6 +132,12 @@ impl Ui {
         let msg: Value = serde_json::from_str(body)?;
         let cmd = msg.get("cmd").and_then(Value::as_str).unwrap_or_default();
         let str_arg = |key: &str| msg.get(key).and_then(Value::as_str).unwrap_or_default();
+        // Which screen an action is for; missing or null means every screen.
+        let screen = match msg.get("screen").and_then(Value::as_u64) {
+            Some(i) if (i as usize) < app.monitors.len().max(1) => Some(i as usize),
+            Some(_) => bail!("that screen isn't connected any more"),
+            None => None,
+        };
         let mut out = Vec::new();
         match cmd {
             "ready" => out.push(self.state(app)),
@@ -151,20 +160,28 @@ impl Ui {
                         bail!("that theme isn't installed any more");
                     }
                 }
-                let url = app.switch_theme(id);
-                out.extend([Effect::Load(url), Effect::TrayChanged, self.state(app)]);
+                app.switch_theme(screen, id);
+                out.extend([Effect::Load(screen), Effect::TrayChanged, self.state(app)]);
             }
             "remove" => {
                 out.extend(self.remove(app, str_arg("theme"))?);
             }
-            "installZip" => out.push(Effect::PickZip),
+            "installZip" => {
+                self.zip_screen = screen;
+                out.push(Effect::PickZip);
+            }
+            "resetScreen" => {
+                let i = screen.ok_or_else(|| anyhow!("pick a screen first"))?;
+                app.reset_screen(i);
+                out.extend([Effect::Load(Some(i)), self.state(app)]);
+            }
             "showUrl" => {
                 let url = str_arg("url").trim().to_string();
                 if !(url.starts_with("https://") || url.starts_with("http://")) {
                     bail!("enter an address that starts with https:// or http://");
                 }
-                app.show_url(&url);
-                out.extend([Effect::Load(url), Effect::TrayChanged, self.state(app)]);
+                app.show_url(screen, &url);
+                out.extend([Effect::Load(screen), Effect::TrayChanged, self.state(app)]);
             }
             "setting" => {
                 let value = msg.get("value").cloned().unwrap_or(Value::Null);
@@ -224,8 +241,8 @@ impl Ui {
         let dir = store::removable_dir(&theme)
             .ok_or_else(|| anyhow!("{} came with the app and can't be removed here", theme.name))?;
         let mut out = Vec::new();
-        if app.current_theme_id() == Some(theme.id.as_str()) {
-            out.push(Effect::Load(app.switch_theme(None)));
+        if app.forget_theme(&theme.id) {
+            out.push(Effect::Load(None));
         }
         fs::remove_dir_all(&dir).map_err(|e| anyhow!("couldn't remove {}: {e}", theme.name))?;
         log::info!("removed theme {} ({})", theme.id, dir.display());
@@ -249,9 +266,10 @@ impl Ui {
         match result {
             Ok(theme) => {
                 log::info!("installed {} from {}", theme.id, path.display());
-                let url = app.switch_theme(Some(&theme.id));
+                let screen = self.zip_screen.take();
+                app.switch_theme(screen, Some(&theme.id));
                 vec![
-                    Effect::Load(url),
+                    Effect::Load(screen),
                     Effect::TrayChanged,
                     self.state(app),
                     toast(
@@ -393,17 +411,31 @@ impl Ui {
                 })
             })
             .collect();
-        let current = match &app.content {
+        let describe = |c: &Content| match c {
             Content::Theme(t) => json!({"kind": "theme", "id": t.id, "label": t.name}),
             Content::Url(u) => json!({"kind": "url", "url": u, "label": u}),
             Content::Demo => json!({"kind": "demo", "label": "Demo"}),
         };
+        let current = describe(&app.content);
+        let screens: Vec<Value> = app
+            .monitors
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                json!({
+                    "label": label,
+                    "custom": app.screen_is_custom(i),
+                    "current": describe(&app.screen_content(i)),
+                })
+            })
+            .collect();
         Effect::Send(json!({
             "type": "state",
             "platform": if cfg!(windows) { "windows" } else { "linux" },
             "version": env!("CARGO_PKG_VERSION"),
             "storeReady": StoreConfig::load().is_some(),
             "current": current,
+            "screens": screens,
             "installed": list,
             "storeInstalled": store_installed,
             "installing": self.installing.iter().collect::<Vec<_>>(),

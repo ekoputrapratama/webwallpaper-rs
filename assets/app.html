@@ -35,6 +35,10 @@
   }
   nav button:hover { color: var(--text); }
   nav button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+  .screenpick { margin-left: auto; padding-bottom: 12px; display: flex; align-items: center; gap: 8px;
+    color: var(--muted); font-size: 13px; }
+  .screenpick select { padding: 5px 8px; font-size: 13px; }
+  .screenpick + .now { margin-left: 18px; }
   .now { margin-left: auto; padding-bottom: 14px; color: var(--muted); font-size: 13px;
     max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .now b { color: var(--text); font-weight: 600; }
@@ -119,7 +123,13 @@
   .zoomval { width: 44px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
   .urlrow { display: flex; gap: 8px; width: 100%; margin-top: 10px; }
   .urlrow input { flex: 1; }
-  select { background: var(--card); border: 1px solid var(--line2); border-radius: 8px; padding: 7px 10px; }
+  select {
+    -webkit-appearance: none; appearance: none; color: var(--text); cursor: pointer;
+    background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a2a2ab' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center;
+    border: 1px solid var(--line2); border-radius: 8px; padding: 7px 30px 7px 10px;
+  }
+  select:focus { outline: none; border-color: var(--accent); }
+  option { background: var(--panel); color: var(--text); }
   .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex;
     align-items: center; justify-content: center; z-index: 10; }
   .modal .box { background: var(--panel); border: 1px solid var(--line2); border-radius: 12px;
@@ -148,6 +158,9 @@
     <button role="tab" data-tab="installed" aria-selected="false">Installed</button>
     <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
   </nav>
+  <label class="screenpick" id="screenpick" hidden>Apply to
+    <select id="screen"></select>
+  </label>
   <div class="now" id="now"></div>
 </header>
 <main>
@@ -255,6 +268,7 @@
 const S = {
   state: null, items: [], next: null, loaded: false, loading: false, error: null,
   query: "", tags: new Set(), progress: {}, installing: new Set(),
+  screen: null, // null = every screen, otherwise the screen's number from 0
 };
 const $ = (id) => document.getElementById(id);
 const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
@@ -329,9 +343,34 @@ function toast(text, error) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), error ? 6000 : 3500);
 }
 
+// ---- screens ----------------------------------------------------------------
+const sameContent = (a, b) => a.kind === b.kind && a.id === b.id && a.url === b.url;
+// What the picked screen shows; for "all screens", what they all show (or null if they differ).
+function shownNow() {
+  const st = S.state, screens = st.screens || [];
+  if (S.screen != null && screens[S.screen]) return screens[S.screen].current;
+  if (screens.length > 1 && !screens.every((x) => sameContent(x.current, screens[0].current))) return null;
+  return screens.length ? screens[0].current : st.current;
+}
+const isShown = (kind, id) => { const c = shownNow(); return !!c && c.kind === kind && (id == null || c.id === id); };
+$("screen").addEventListener("change", (e) => {
+  S.screen = e.target.value === "" ? null : Number(e.target.value); renderAll();
+});
+function renderScreenPicker() {
+  const screens = S.state.screens || [];
+  $("screenpick").hidden = screens.length < 2;
+  if (S.screen != null && S.screen >= screens.length) S.screen = null;
+  const opts = [h("option", { value: "" }, "All screens")].concat(
+    screens.map((x, i) => h("option", { value: String(i) }, x.label)));
+  $("screen").replaceChildren(...opts);
+  $("screen").value = S.screen == null ? "" : String(S.screen);
+}
+
 function renderAll() {
   const st = S.state; if (!st) return;
-  $("now").replaceChildren("Now showing ", h("b", {}, st.current.label));
+  renderScreenPicker();
+  const now = shownNow();
+  $("now").replaceChildren(...(now ? ["Now showing ", h("b", {}, now.label)] : ["Each screen shows ", h("b", {}, "its own wallpaper")]));
   for (const el of document.querySelectorAll("[data-only]")) el.hidden = el.dataset.only !== st.platform;
   renderBrowse(); renderInstalled(); renderSettings();
 }
@@ -408,7 +447,7 @@ function renderBrowse() {
 function storeCard(it) {
   const st = S.state || {};
   const installedId = (st.storeInstalled || {})[it.id];
-  const isCurrent = installedId && st.current && st.current.kind === "theme" && st.current.id === installedId;
+  const isCurrent = installedId && isShown("theme", installedId);
   const busy = S.installing.has(it.id);
   let action;
   if (busy) {
@@ -416,7 +455,7 @@ function storeCard(it) {
   } else if (isCurrent) {
     action = h("button", { class: "btn", disabled: true }, "In use");
   } else if (installedId) {
-    action = h("button", { class: "btn primary", onclick() { send({ cmd: "apply", theme: installedId }); } }, "Apply");
+    action = h("button", { class: "btn primary", onclick() { send({ cmd: "apply", theme: installedId, screen: S.screen }); } }, "Apply");
   } else {
     action = h("button", { class: "btn primary", onclick() {
       S.installing.add(it.id); S.progress[it.id] = { received: 0 };
@@ -459,19 +498,25 @@ function updateProgress(id) {
 }
 
 // ---- installed ------------------------------------------------------------
-$("install-zip").addEventListener("click", () => send({ cmd: "installZip" }));
+$("install-zip").addEventListener("click", () => send({ cmd: "installZip", screen: S.screen }));
 $("open-folder").addEventListener("click", () => send({ cmd: "openFolder" }));
 
 function renderInstalled() {
   const st = S.state; if (!st) return;
-  const cur = st.current;
+  const cur = shownNow();
   const cards = [localCard({ id: null, name: "Demo", author: "WebWallpaper",
-    description: "The built-in demo: drifting light, no download needed." }, cur.kind === "demo")];
-  for (const t of st.installed) cards.push(localCard(t, cur.kind === "theme" && cur.id === t.id));
+    description: "The built-in demo: drifting light, no download needed." }, isShown("demo"))];
+  for (const t of st.installed) cards.push(localCard(t, isShown("theme", t.id)));
   $("installed-grid").replaceChildren(...cards);
-  $("installed-status").textContent = cur.kind === "url"
+  const picked = S.screen != null ? (st.screens || [])[S.screen] : null;
+  const parts = [cur && cur.kind === "url"
     ? "Showing a web page right now. Apply a theme to switch back."
-    : `${st.installed.length} installed`;
+    : `${st.installed.length} installed`];
+  if (picked && picked.custom) {
+    parts.push(" · ", h("button", { class: "link", onclick() { send({ cmd: "resetScreen", screen: S.screen }); } },
+      "Show the same as the other screens"));
+  }
+  $("installed-status").replaceChildren(...parts);
 }
 
 function localCard(t, isCurrent) {
@@ -489,7 +534,7 @@ function localCard(t, isCurrent) {
         } }, "Remove") : null,
         h("span", { class: "spacer" }),
         isCurrent ? h("button", { class: "btn", disabled: true }, "In use")
-          : h("button", { class: "btn primary", onclick() { send({ cmd: "apply", theme: t.id }); } }, "Apply"))));
+          : h("button", { class: "btn primary", onclick() { send({ cmd: "apply", theme: t.id, screen: S.screen }); } }, "Apply"))));
 }
 
 // ---- settings -------------------------------------------------------------
@@ -501,7 +546,7 @@ $("set-mode").addEventListener("change", (e) => setting("windowsMode", e.target.
 $("set-zoom").addEventListener("input", (e) => { $("zoom-val").textContent = e.target.value + "%"; });
 $("set-zoom").addEventListener("change", (e) => setting("zoom", Number(e.target.value) / 100));
 $("reload").addEventListener("click", () => send({ cmd: "reload" }));
-function showUrl() { const url = $("set-url").value.trim(); if (url) send({ cmd: "showUrl", url }); }
+function showUrl() { const url = $("set-url").value.trim(); if (url) send({ cmd: "showUrl", url, screen: S.screen }); }
 $("show-url").addEventListener("click", showUrl);
 $("set-url").addEventListener("keydown", (e) => { if (e.key === "Enter") showUrl(); });
 
@@ -513,8 +558,9 @@ function renderSettings() {
   $("set-mode").value = s.windowsMode;
   const z = Math.round(s.zoom * 100);
   $("set-zoom").value = z; $("zoom-val").textContent = z + "%";
-  if (document.activeElement !== $("set-url")) $("set-url").value = s.url || "";
-  $("url-hint").textContent = st.current.kind === "url"
+  const cur = shownNow();
+  if (document.activeElement !== $("set-url")) $("set-url").value = cur && cur.kind === "url" ? cur.url : "";
+  $("url-hint").textContent = cur && cur.kind === "url"
     ? "Showing this page now. Apply a theme from Installed to switch back."
     : "Use any website as your wallpaper instead of a theme.";
   $("login-label").textContent = st.platform === "windows" ? "Start with Windows" : "Start when I sign in";

@@ -88,6 +88,10 @@ the app again) to open the window. It opens by itself the first time.
   when you sign in, and on Windows pause while a full-screen app or game is in
   front and pick the desktop layer mode. Changes apply right away.
 
+With more than one screen, an **Apply to** picker appears at the top: choose
+a screen to give it its own theme or web page, or **All screens** to show the
+same thing everywhere. Screens are numbered left to right.
+
 Closing the window keeps the wallpaper running; quit from the tray menu.
 
 ### Connecting to the theme store
@@ -178,4 +182,3 @@ full notes. In short:
 
 - Pausing during full-screen apps on Linux
 - Likes and download counts from the app (the store only allows signed-in users to change them)
-- Per-monitor themes
