@@ -92,24 +92,27 @@ git push origin v0.2.0
 The build workflow uses the tag as the app's version, builds both platforms
 and puts the Windows zip and the Linux tarball on a GitHub release for that
 tag, with notes made from the merged pull requests, along with the MSIX
-packages. If a release for the tag
+package. If a release for the tag
 already exists (for example one you wrote by hand), the files are added to it.
 
 ### MSIX packages and the Microsoft Store
 
-Every Windows build also makes MSIX packages (the
-**webwallpaper-windows-x64-msix** artifact; on a release, the `.msix` files):
+Every Windows build also makes an MSIX package (the
+**webwallpaper-windows-x64-msix** artifact; on a release, the `.msix` file).
+It uses your app's identity from Partner Center (*Product management →
+Product identity*), copied into `windows/msix/identity.json`; the package has
+to match it exactly.
 
-- `webwallpaper-store.msix` is unsigned and is the one to upload to Partner
-  Center; the Store signs it. Before the first upload, copy your app's
-  identity from Partner Center (*Product management → Product identity*) into
-  `windows/msix/identity.json`. The package has to match it exactly.
-- `webwallpaper.msix` (`webwallpaper-vX.Y.Z-windows-x64.msix` on a release)
-  is signed, for installing straight from a download. It's only made when the
-  repository has a code-signing certificate in two secrets: `MSIX_CERTIFICATE`
-  (the `.pfx` file as base64, e.g. from
+- With a code-signing certificate in the repository's secrets,
+  `MSIX_CERTIFICATE` (the `.pfx` file as base64, e.g. from
   `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) and
-  `MSIX_CERTIFICATE_PASSWORD`. Its publisher is the certificate's subject.
+  `MSIX_CERTIFICATE_PASSWORD`, the build makes `webwallpaper.msix`
+  (`webwallpaper-vX.Y.Z-windows-x64.msix` on a release), signed with it. It
+  installs straight from a download once Windows trusts the certificate, and
+  it can go to the Store as long as the certificate's subject is your Partner
+  Center publisher.
+- Without a certificate, it makes `webwallpaper-store.msix`, unsigned. Only
+  the Store can take it (the Store signs it on upload).
 
 Installed from a package, *Start at login* uses the package's startup task
 (also shown under *Settings → Apps → Startup*), and settings and the log live

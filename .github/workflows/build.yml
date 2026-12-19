@@ -81,9 +81,9 @@ jobs:
           path: dist/
       - name: MSIX packages
         shell: pwsh
-        # Optional: a code-signing certificate (.pfx as base64) and its password
-        # in the repository's secrets also make a signed package for installing
-        # straight from a download. The Store package needs neither.
+        # With a code-signing certificate (.pfx as base64) and its password in
+        # the repository's secrets, the package is signed; without them it's
+        # an unsigned package that only the Store can take.
         env:
           MSIX_CERTIFICATE: ${{ secrets.MSIX_CERTIFICATE }}
           MSIX_CERTIFICATE_PASSWORD: ${{ secrets.MSIX_CERTIFICATE_PASSWORD }}
@@ -109,9 +109,10 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           Compress-Archive -Path dist/* -DestinationPath "webwallpaper-$tag-windows-x64.zip"
-          Copy-Item msix/webwallpaper-store.msix "webwallpaper-$tag-store.msix"
           if (Test-Path msix/webwallpaper.msix) {
             Copy-Item msix/webwallpaper.msix "webwallpaper-$tag-windows-x64.msix"
+          } else {
+            Copy-Item msix/webwallpaper-store.msix "webwallpaper-$tag-store.msix"
           }
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
@@ -122,8 +123,8 @@ jobs:
             webwallpaper-*.msix
 
   # On a tag, puts the builds on the tag's GitHub release (made if missing):
-  # the Windows zip, the Store MSIX, the signed MSIX if there's a certificate,
-  # and the Linux tarball.
+  # the Windows zip, the MSIX (signed if there's a certificate) and the Linux
+  # tarball.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux, windows]

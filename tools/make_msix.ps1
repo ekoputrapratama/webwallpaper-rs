@@ -1,14 +1,14 @@
-# Builds MSIX packages of WebWallpaper (run on Windows, needs the Windows SDK).
+# Builds the MSIX package of WebWallpaper (run on Windows, needs the Windows SDK).
 #
 #   tools/make_msix.ps1 -Exe target/release/webwallpaper.exe -OutDir msix
 #
-# Always makes webwallpaper-store.msix: unsigned, with the Partner Center
-# identity from windows/msix/identity.json, ready to upload to the Microsoft
-# Store (the Store signs it).
+# The package uses the Partner Center identity from windows/msix/identity.json.
 #
-# With -CertPath (a .pfx file) it also makes webwallpaper.msix, signed with
-# that certificate and with the certificate's subject as publisher, for
-# installing straight from a download.
+# With -CertPath (a .pfx file) it makes webwallpaper.msix, signed with that
+# certificate: installable straight from a download, and fine for the Store
+# too when the certificate's subject is the Partner Center publisher.
+# Without one it makes webwallpaper-store.msix, unsigned, for uploading to the
+# Store only (the Store signs it).
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [Parameter(Mandatory)] [string] $OutDir,
@@ -70,16 +70,19 @@ function New-Package([string] $publisherValue, [string] $outFile) {
     }
 }
 
-New-Package $publisher (Join-Path $OutDir "webwallpaper-store.msix")
-Write-Host "Store package: version $msixVersion, $name, $publisher"
-
 if ($CertPath) {
     $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CertPath, $CertPassword, $flags)
+    if ($id.publisher -and $cert.Subject -ne $id.publisher) {
+        Write-Warning "The certificate's subject ($($cert.Subject)) isn't the Partner Center publisher ($($id.publisher)); this package won't be accepted by the Store"
+    }
     $signed = Join-Path $OutDir "webwallpaper.msix"
     New-Package $cert.Subject $signed
     $signtool = Find-SdkTool "signtool.exe"
     & $signtool sign /fd SHA256 /f $CertPath /p $CertPassword /tr http://timestamp.digicert.com /td SHA256 $signed | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
-    Write-Host "Signed package: $($cert.Subject), expires $($cert.NotAfter)"
+    Write-Host "Signed package: version $msixVersion, $name, $($cert.Subject), certificate expires $($cert.NotAfter)"
+} else {
+    New-Package $publisher (Join-Path $OutDir "webwallpaper-store.msix")
+    Write-Host "Unsigned Store package: version $msixVersion, $name, $publisher"
 }
