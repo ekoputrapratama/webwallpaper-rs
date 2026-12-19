@@ -21,10 +21,18 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 function Find-SdkTool([string] $name) {
-    $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\$name" -ErrorAction SilentlyContinue |
-        Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-    if (-not $tool) { throw "$name not found; install the Windows 10/11 SDK" }
-    $tool.FullName
+    # On PATH (e.g. a Developer PowerShell), then the newest SDK's bin folder
+    # for this PC's architecture, then the App Certification Kit folder.
+    $onPath = Get-Command $name -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+    $tool = Get-ChildItem "$kits\bin\*\$arch\$name", "$kits\bin\*\x86\$name" -ErrorAction SilentlyContinue |
+        Sort-Object { [version]$_.Directory.Parent.Name }, { $_.Directory.Name -eq $arch } -Descending |
+        Select-Object -First 1
+    if ($tool) { return $tool.FullName }
+    if (Test-Path "$kits\App Certification Kit\$name") { return "$kits\App Certification Kit\$name" }
+    throw "$name not found. Install the Windows SDK, e.g. winget install Microsoft.WindowsSDK.10.0.26100"
 }
 
 if (-not $Version) {
