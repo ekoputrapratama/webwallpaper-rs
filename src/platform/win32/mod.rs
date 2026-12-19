@@ -3,6 +3,7 @@
 //! Plus the WebWallpaper window (theme store and settings), opened from the tray.
 
 mod desktop;
+mod pause;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -31,20 +32,17 @@ use windows::Win32::UI::Controls::Dialogs::{
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowExW, GetMessageW, GetSystemMetrics, GetWindow, IsIconic, IsWindow, KillTimer,
-    MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
+    LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
     SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, ASFW_ANY, CW_USEDEFAULT, GW_HWNDPREV, HWND_MESSAGE,
     LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE,
     SW_SHOW, SW_SHOWNA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_QUIT, WM_TIMER, WNDCLASSW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_PAINT, WM_QUIT, WM_TIMER,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_OVERLAPPEDWINDOW,
 };
 use wry::raw_window_handle::{
@@ -56,12 +54,15 @@ use wry::{
 };
 
 use self::desktop::Layout;
+use self::pause::Pause;
 use crate::app::App;
 use crate::content::{self, PROTOCOL};
 use crate::tray::{Action, Tray};
 use crate::ui::{self, Effect, Ui, UI_PROTOCOL};
 
 const CLASS_NAME: PCWSTR = w!("WebWallpaperHost");
+/// The icon in windows/app.rc (MAKEINTRESOURCE(1)).
+const APP_ICON: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
 const WINDOW_CLASS: PCWSTR = w!("WebWallpaperWindow");
 /// Hidden window that receives wake-ups from worker threads and "open the
 /// window" requests from a second copy of the program.
@@ -90,11 +91,13 @@ struct Pending {
     open: bool,
     close: bool,
     wake: bool,
+    /// Finished wallpaper pictures: (host window, PNG or None on failure).
+    captures: Vec<(isize, Option<Vec<u8>>)>,
 }
 
 impl Pending {
     fn any(&self) -> bool {
-        !self.ipc.is_empty() || self.open || self.close || self.wake
+        !self.ipc.is_empty() || self.open || self.close || self.wake || !self.captures.is_empty()
     }
 }
 
@@ -148,6 +151,7 @@ impl HasWindowHandle for Host {
 struct Screen {
     hwnd: HWND,
     webview: Option<WebView>,
+    pause: Pause,
 }
 
 struct AppWindow {
@@ -159,7 +163,6 @@ struct State {
     app: App,
     ui: Ui,
     window: Option<AppWindow>,
-    paused: bool,
     tray: Option<Tray>,
     context: WebContext,
     layout: Option<Layout>,
@@ -192,6 +195,7 @@ pub fn run(app: App, open_window: bool) -> Result<()> {
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
         let hinstance = GetModuleHandleW(None)?;
+        let app_icon = LoadIconW(Some(hinstance.into()), APP_ICON).unwrap_or_default();
         let class = WNDCLASSW {
             lpfnWndProc: Some(host_proc),
             hInstance: hinstance.into(),
@@ -204,6 +208,7 @@ pub fn run(app: App, open_window: bool) -> Result<()> {
         }
         let window_class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
+            hIcon: app_icon,
             hInstance: hinstance.into(),
             lpszClassName: WINDOW_CLASS,
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
@@ -252,7 +257,6 @@ pub fn run(app: App, open_window: bool) -> Result<()> {
     let mut state = State {
         ui: Ui::new(wake),
         window: None,
-        paused: false,
         tray: None,
         context: WebContext::new(Some(data_dir)),
         layout: None,
@@ -341,6 +345,7 @@ impl State {
             self.screens.push(Screen {
                 hwnd,
                 webview: Some(webview),
+                pause: Pause::Live,
             });
         }
         self.layout = Some(layout);
@@ -473,6 +478,9 @@ impl State {
         if pending.open {
             self.open_window();
         }
+        for (host, png) in pending.captures {
+            self.finish_capture(host, png);
+        }
         let mut effects = Vec::new();
         for body in &pending.ipc {
             effects.extend(self.ui.handle(&mut self.app, body));
@@ -506,7 +514,6 @@ impl State {
                 }),
                 Effect::Rebuild => {
                     self.detach(false);
-                    self.paused = false;
                     if let Err(err) = self.attach() {
                         let msg = format!("{err:#}");
                         log::warn!("{msg}");
@@ -546,21 +553,76 @@ impl State {
         }
     }
 
-    /// Stops drawing while a full-screen app is in front, and starts again after.
+    /// Freezes each screen that a full-screen app covers, and wakes it after.
     fn check_fullscreen(&mut self) {
-        let busy = self.app.config.pause_fullscreen
-            && unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| {
-                s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
-            });
-        if busy != self.paused {
-            log::info!(
-                "{} the wallpaper",
-                if busy { "pausing" } else { "resuming" }
-            );
-            self.paused = busy;
-            self.for_each_view(|wv| {
-                let _ = wv.set_visible(!busy);
-            });
+        let covered = if self.app.config.pause_fullscreen {
+            pause::covered_screens(&self.monitor_rects)
+        } else {
+            vec![false; self.screens.len()]
+        };
+        for (i, screen) in self.screens.iter_mut().enumerate() {
+            let covered = covered.get(i).copied().unwrap_or(false);
+            let Some(wv) = &screen.webview else { continue };
+            match (screen.pause, covered) {
+                (Pause::Live, true) => {
+                    log::info!("screen {} is covered by a full-screen app; pausing", i + 1);
+                    let host = screen.hwnd.0 as isize;
+                    let started = pause::capture(wv, move |png| {
+                        PENDING.with(|p| p.borrow_mut().captures.push((host, png)));
+                    });
+                    screen.pause = match started {
+                        Ok(()) => Pause::Capturing,
+                        Err(err) => {
+                            log::warn!("couldn't take a picture of screen {}: {err:#}", i + 1);
+                            Pause::Failed
+                        }
+                    };
+                }
+                (Pause::Paused, false) => {
+                    log::info!("screen {} is uncovered; resuming", i + 1);
+                    pause::thaw(wv);
+                    pause::clear_snapshot(screen.hwnd);
+                    screen.pause = Pause::Live;
+                }
+                (Pause::Capturing | Pause::Failed, false) => screen.pause = Pause::Live,
+                _ => {}
+            }
+        }
+    }
+
+    /// A picture came back: show it and freeze that screen's web view.
+    fn finish_capture(&mut self, host: isize, png: Option<Vec<u8>>) {
+        let Some((i, screen)) = self
+            .screens
+            .iter_mut()
+            .enumerate()
+            .find(|(_, s)| s.hwnd.0 as isize == host)
+        else {
+            return; // the wallpaper was rebuilt meanwhile
+        };
+        if screen.pause != Pause::Capturing {
+            return; // uncovered before the picture arrived
+        }
+        let Some(wv) = &screen.webview else { return };
+        let shown = png.as_deref().map(|png| {
+            if let Some(path) = pause::save_snapshot(i, png) {
+                log::debug!("saved screen {} picture to {}", i + 1, path.display());
+            }
+            pause::set_snapshot(screen.hwnd, png)
+        });
+        match shown {
+            Some(Ok(())) => {
+                pause::freeze(wv);
+                screen.pause = Pause::Paused;
+            }
+            Some(Err(err)) => {
+                log::warn!("couldn't show the picture of screen {}: {err:#}", i + 1);
+                screen.pause = Pause::Failed;
+            }
+            None => {
+                log::warn!("couldn't take a picture of screen {}", i + 1);
+                screen.pause = Pause::Failed;
+            }
         }
     }
 
@@ -569,6 +631,7 @@ impl State {
     fn detach(&mut self, quitting: bool) {
         for screen in self.screens.drain(..) {
             drop(screen.webview);
+            pause::clear_snapshot(screen.hwnd);
             unsafe {
                 if IsWindow(Some(screen.hwnd)).as_bool() {
                     let _ = DestroyWindow(screen.hwnd);
@@ -631,7 +694,6 @@ impl State {
                 }
             );
             self.detach(false);
-            self.paused = false;
             DESTROYED.with(|d| d.borrow_mut().clear());
             if let Err(err) = self.attach() {
                 // Explorer may still be starting; try again on the next check.
@@ -738,9 +800,12 @@ unsafe extern "system" fn host_proc(
     match msg {
         // Painted black by the class brush; skip default erase to avoid a white flash.
         WM_ERASEBKGND => LRESULT(1),
+        // A paused screen paints the still picture of its wallpaper.
+        WM_PAINT if pause::paint(hwnd) => LRESULT(0),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => {
             DESTROYED.with(|d| d.borrow_mut().insert(hwnd.0 as isize));
+            pause::clear_snapshot(hwnd);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

@@ -346,6 +346,7 @@ impl State {
     fn create_window(&mut self) -> Result<AppWindow> {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("WebWallpaper");
+        window.set_icon(Some(&app_icon()));
         window.set_default_size(1100, 760);
         window.set_size_request(640, 480);
         window.set_position(gtk::WindowPosition::Center);
@@ -439,6 +440,19 @@ impl State {
             }
         }
     }
+}
+
+fn app_icon() -> gtk::gdk_pixbuf::Pixbuf {
+    const ICON_64: &[u8] = include_bytes!("../../../assets/icon-64.rgba");
+    gtk::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_static(ICON_64),
+        gtk::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        64,
+        64,
+        64 * 4,
+    )
 }
 
 /// Asks for a theme .zip with the desktop's file chooser.
