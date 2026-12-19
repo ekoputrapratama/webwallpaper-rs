@@ -1,9 +1,11 @@
 //! Pausing a screen's wallpaper while a full-screen app covers it.
 //!
-//! A paused screen shows a still picture of its wallpaper (taken with WebView2's
-//! CapturePreview, also saved to the temp folder) painted by our host window,
-//! while the web view is hidden and suspended so it uses no CPU or GPU. The
-//! user's Windows wallpaper setting is never touched.
+//! A paused screen shows a still picture of its wallpaper painted by our host
+//! window, while the web view is hidden and suspended so it uses no CPU or GPU.
+//! The picture comes from WebView2's CapturePreview (a spare one is kept, so
+//! pausing needn't wait), or from PrintWindow when WebView2 sends none. It is
+//! also saved to the temp folder. The user's Windows wallpaper setting is never
+//! touched.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,23 +16,28 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_3, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
 };
 use webview2_com::{CapturePreviewCompletedHandler, TrySuspendCompletedHandler};
-use windows::core::Interface;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::core::{Interface, BOOL, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
     InvalidateRect, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, PAINTSTRUCT, SRCCOPY,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::{
     SHCreateMemStream, SHQueryUserNotificationState, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, PW_RENDERFULLCONTENT,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use wry::{WebView, WebViewExtWindows};
 
@@ -38,11 +45,9 @@ use wry::{WebView, WebViewExtWindows};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pause {
     Live,
-    /// Waiting for the picture before hiding the web view.
-    Capturing,
+    /// Waiting for the picture before hiding the web view, since this tick.
+    Capturing(u32),
     Paused,
-    /// The picture couldn't be taken; stays live until the screen is uncovered.
-    Failed,
 }
 
 struct Snapshot {
@@ -56,54 +61,91 @@ thread_local! {
     static SNAPSHOTS: RefCell<HashMap<isize, Snapshot>> = RefCell::new(HashMap::new());
 }
 
-/// Which screens the foreground app fills completely, in `monitors` order.
-pub fn covered_screens(monitors: &[RECT]) -> Vec<bool> {
-    let none = vec![false; monitors.len()];
+/// A window that hides a whole screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cover {
+    /// What it is, for the log: the program and window class.
+    pub what: String,
+}
+
+/// For each screen in `monitors` order, the app window that fills it, if any.
+///
+/// Every visible app window counts, not only the active one, so a video left
+/// full screen on one monitor still pauses that monitor while you work on the
+/// other one.
+pub fn covered_screens(monitors: &[RECT]) -> Vec<Option<Cover>> {
     // Exclusive full-screen games and presentations: pause everything.
     if let Ok(state) = unsafe { SHQueryUserNotificationState() } {
         if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
-            return vec![true; monitors.len()];
+            let what = Cover {
+                what: "a full-screen game or presentation".into(),
+            };
+            return vec![Some(what); monitors.len()];
         }
     }
-    let Some(rect) = foreground_app_rect() else {
-        return none;
-    };
-    monitors
-        .iter()
-        .map(|m| {
-            rect.left <= m.left
-                && rect.top <= m.top
-                && rect.right >= m.right
-                && rect.bottom >= m.bottom
-        })
-        .collect()
+    let mut out = vec![None; monitors.len()];
+    for (hwnd, rect) in app_windows() {
+        for (slot, m) in out.iter_mut().zip(monitors) {
+            if slot.is_none() && covers(&rect, m) {
+                *slot = Some(Cover {
+                    what: describe(hwnd),
+                });
+            }
+        }
+    }
+    out
 }
 
-/// The window rectangle of the foreground app, if it's a normal app window.
-fn foreground_app_rect() -> Option<RECT> {
+/// True when `rect` fills `monitor`, give or take a couple of pixels.
+pub fn covers(rect: &RECT, monitor: &RECT) -> bool {
+    const SLACK: i32 = 2;
+    rect.left <= monitor.left + SLACK
+        && rect.top <= monitor.top + SLACK
+        && rect.right >= monitor.right - SLACK
+        && rect.bottom >= monitor.bottom - SLACK
+}
+
+/// Visible, normal app windows of other programs, with their rectangles.
+fn app_windows() -> Vec<(HWND, RECT)> {
+    unsafe extern "system" fn visit(hwnd: HWND, out: LPARAM) -> BOOL {
+        if let Some(rect) = unsafe { app_window_rect(hwnd) } {
+            unsafe { (*(out.0 as *mut Vec<(HWND, RECT)>)).push((hwnd, rect)) };
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<(HWND, RECT)> = Vec::new();
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+/// The window's rectangle, if it's a normal app window that can hide the wallpaper.
+unsafe fn app_window_rect(hwnd: HWND) -> Option<RECT> {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return None;
         }
         let mut pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == GetCurrentProcessId() {
-            return None; // our own window
+            return None; // our own windows
         }
-        let mut class = [0u16; 64];
-        let len = GetClassNameW(fg, &mut class) as usize;
-        let class = String::from_utf16_lossy(&class[..len]);
+        // Overlays (game bars, screen recorders) are see-through or tool windows.
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return None;
+        }
         // The desktop and the taskbar cover the screen but aren't apps.
         if matches!(
-            class.as_str(),
+            class_name(hwnd).as_str(),
             "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
         ) {
             return None;
         }
         let mut cloaked = 0u32;
         if DwmGetWindowAttribute(
-            fg,
+            hwnd,
             DWMWA_CLOAKED,
             &mut cloaked as *mut u32 as *mut _,
             std::mem::size_of::<u32>() as u32,
@@ -114,9 +156,44 @@ fn foreground_app_rect() -> Option<RECT> {
             return None; // on another virtual desktop, or a suspended UWP app
         }
         let mut rect = RECT::default();
-        GetWindowRect(fg, &mut rect).ok()?;
+        GetWindowRect(hwnd, &mut rect).ok()?;
         Some(rect)
     }
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut class = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    String::from_utf16_lossy(&class[..len])
+}
+
+/// "chrome.exe (Chrome_WidgetWin_1)", for the log.
+fn describe(hwnd: HWND) -> String {
+    let class = class_name(hwnd);
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let exe = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .ok()
+        .and_then(|process| {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let got = unsafe {
+                QueryFullProcessImageNameW(
+                    process,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut len,
+                )
+            };
+            unsafe {
+                let _ = CloseHandle(process);
+            }
+            got.ok()?;
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit('\\').next().map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("process {pid}"));
+    format!("{exe} ({class})")
 }
 
 /// Starts taking a picture of the web view; `done` gets the PNG (or `None`).
@@ -205,19 +282,61 @@ pub fn set_snapshot(host: HWND, png: &[u8]) -> Result<()> {
         out.copy_from_slice(&[px[2], px[1], px[0], 255]); // RGBA -> BGRA
     }
 
+    store(host, bitmap, w, h);
+    Ok(())
+}
+
+fn store(host: HWND, bitmap: HBITMAP, width: i32, height: i32) {
     clear_snapshot(host);
     SNAPSHOTS.with(|s| {
         s.borrow_mut().insert(
             host.0 as isize,
             Snapshot {
                 bitmap,
-                width: w,
-                height: h,
+                width,
+                height,
             },
         )
     });
     unsafe {
         let _ = InvalidateRect(Some(host), None, false);
+    }
+}
+
+/// Fallback when WebView2 sends no picture: asks Windows to draw the host
+/// window, web view included, into a bitmap, and makes `host` paint that.
+pub fn print_window(host: HWND) -> Result<()> {
+    let mut rc = RECT::default();
+    unsafe { GetClientRect(host, &mut rc)? };
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w <= 0 || h <= 0 {
+        return Err(anyhow!("the window has no size"));
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        let mem = CreateCompatibleDC(None);
+        let old = SelectObject(mem, bitmap.into());
+        let ok = PrintWindow(host, mem, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        SelectObject(mem, old);
+        let _ = DeleteDC(mem);
+        if !ok {
+            let _ = DeleteObject(bitmap.into());
+            return Err(anyhow!("PrintWindow failed"));
+        }
+        store(host, bitmap, w, h);
     }
     Ok(())
 }
@@ -285,4 +404,30 @@ pub fn thaw(webview: &WebView) {
         }
     }
     let _ = webview.set_visible(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn full_screen_windows_cover_their_monitor() {
+        let left = r(0, 0, 1920, 1080);
+        let right = r(1920, 0, 4480, 1440);
+        assert!(covers(&r(0, 0, 1920, 1080), &left));
+        assert!(covers(&r(-8, -8, 1928, 1088), &left)); // invisible borders
+        assert!(covers(&r(1, 0, 1920, 1079), &left)); // a pixel short
+        assert!(!covers(&r(-8, -8, 1928, 1048), &left)); // maximized, taskbar shows
+        assert!(!covers(&r(0, 0, 1920, 1080), &right));
+        assert!(covers(&r(1920, 0, 4480, 1440), &right));
+    }
 }

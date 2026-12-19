@@ -71,6 +71,12 @@ const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_APP_OPEN: u32 = WM_APP + 2;
 /// Full-screen check every second.
 const PAUSE_EVERY_TICKS: u32 = 4;
+/// How long to wait for WebView2's picture before falling back (2 seconds).
+const CAPTURE_TIMEOUT_TICKS: u32 = 8;
+/// A spare picture of each screen is taken 5 seconds after it loads, then every
+/// 2 minutes, so a screen can pause at once without waiting for WebView2.
+const WARM_FIRST_TICKS: u32 = 20;
+const WARM_EVERY_TICKS: u32 = 480;
 const TICK_MS: u32 = 250;
 /// Health checks (Explorer restarts, z-order, monitor changes) every 2 seconds.
 const CHECK_EVERY_TICKS: u32 = 8;
@@ -152,6 +158,41 @@ struct Screen {
     hwnd: HWND,
     webview: Option<WebView>,
     pause: Pause,
+    /// The latest picture of this screen's wallpaper (PNG).
+    picture: Option<Vec<u8>>,
+    /// Tick at which to take the next spare picture.
+    warm_at: u32,
+    /// A spare picture is on its way.
+    warming: bool,
+    /// What covered the screen at the last check, to log changes only.
+    cover: Option<String>,
+}
+
+impl Screen {
+    fn new(hwnd: HWND, webview: WebView, now: u32) -> Self {
+        Screen {
+            hwnd,
+            webview: Some(webview),
+            pause: Pause::Live,
+            picture: None,
+            warm_at: now.wrapping_add(WARM_FIRST_TICKS),
+            warming: false,
+            cover: None,
+        }
+    }
+
+    /// The page changed: forget the old picture and take a new one soon.
+    fn page_changed(&mut self, now: u32) {
+        self.picture = None;
+        self.warm_at = now.wrapping_add(WARM_FIRST_TICKS);
+        if self.pause != Pause::Live {
+            if let Some(wv) = &self.webview {
+                pause::thaw(wv);
+            }
+            pause::clear_snapshot(self.hwnd);
+            self.pause = Pause::Live;
+        }
+    }
 }
 
 struct AppWindow {
@@ -342,11 +383,7 @@ impl State {
                 rect.left,
                 rect.top
             );
-            self.screens.push(Screen {
-                hwnd,
-                webview: Some(webview),
-                pause: Pause::Live,
-            });
+            self.screens.push(Screen::new(hwnd, webview, self.ticks));
         }
         self.layout = Some(layout);
         self.last_error = None;
@@ -494,10 +531,12 @@ impl State {
         while let Some(effect) = queue.pop_front() {
             match effect {
                 Effect::Load(target) => {
-                    for (i, s) in self.screens.iter().enumerate() {
+                    let now = self.ticks;
+                    for (i, s) in self.screens.iter_mut().enumerate() {
                         if target.is_some_and(|t| t != i) {
                             continue;
                         }
+                        s.page_changed(now);
                         if let Some(wv) = &s.webview {
                             if let Err(err) = wv.load_url(&self.app.screen_url(i)) {
                                 log::warn!("load failed: {err}");
@@ -505,9 +544,15 @@ impl State {
                         }
                     }
                 }
-                Effect::Reload => self.for_each_view(|wv| {
-                    let _ = wv.reload();
-                }),
+                Effect::Reload => {
+                    let now = self.ticks;
+                    for s in &mut self.screens {
+                        s.page_changed(now);
+                    }
+                    self.for_each_view(|wv| {
+                        let _ = wv.reload();
+                    });
+                }
                 Effect::Mute(m) => self.for_each_view(|wv| set_muted(wv, m)),
                 Effect::Zoom(z) => self.for_each_view(|wv| {
                     let _ = wv.zoom(z);
@@ -553,44 +598,103 @@ impl State {
         }
     }
 
-    /// Freezes each screen that a full-screen app covers, and wakes it after.
+    /// Freezes every screen while a full-screen app covers any of them, and
+    /// wakes them all after.
     fn check_fullscreen(&mut self) {
         let covered = if self.app.config.pause_fullscreen {
             pause::covered_screens(&self.monitor_rects)
         } else {
-            vec![false; self.screens.len()]
+            vec![None; self.screens.len()]
         };
+        let any_covered = covered.iter().any(Option::is_some);
+        let now = self.ticks;
         for (i, screen) in self.screens.iter_mut().enumerate() {
-            let covered = covered.get(i).copied().unwrap_or(false);
+            let cover = covered.get(i).cloned().flatten().map(|c| c.what);
+            if cover != screen.cover {
+                match &cover {
+                    Some(what) => log::info!("screen {} is covered by {what}", i + 1),
+                    None => log::info!("screen {} is no longer covered", i + 1),
+                }
+                screen.cover = cover.clone();
+            }
             let Some(wv) = &screen.webview else { continue };
-            match (screen.pause, covered) {
+            match (screen.pause, any_covered) {
                 (Pause::Live, true) => {
-                    log::info!("screen {} is covered by a full-screen app; pausing", i + 1);
-                    let host = screen.hwnd.0 as isize;
-                    let started = pause::capture(wv, move |png| {
-                        PENDING.with(|p| p.borrow_mut().captures.push((host, png)));
-                    });
-                    screen.pause = match started {
-                        Ok(()) => Pause::Capturing,
-                        Err(err) => {
-                            log::warn!("couldn't take a picture of screen {}: {err:#}", i + 1);
-                            Pause::Failed
-                        }
+                    // A hidden screen can use its spare picture at once. A
+                    // screen you can still see gets a fresh one, so it doesn't
+                    // jump back to an older frame.
+                    let spare = if cover.is_some() {
+                        screen.picture.clone()
+                    } else {
+                        None
                     };
+                    if let Some(png) = spare {
+                        match show_picture(i, screen.hwnd, &png) {
+                            Ok(()) => {
+                                log::info!("screen {}: paused on its latest picture", i + 1);
+                                pause::freeze(wv);
+                                screen.pause = Pause::Paused;
+                                continue;
+                            }
+                            Err(err) => log::warn!(
+                                "screen {}: couldn't show its latest picture: {err:#}",
+                                i + 1
+                            ),
+                        }
+                    }
+                    let host = screen.hwnd.0 as isize;
+                    match pause::capture(wv, move |png| {
+                        PENDING.with(|p| p.borrow_mut().captures.push((host, png)));
+                    }) {
+                        Ok(()) => {
+                            log::info!("screen {}: taking a picture before pausing", i + 1);
+                            screen.pause = Pause::Capturing(now);
+                        }
+                        Err(err) => {
+                            log::warn!("screen {}: couldn't take a picture: {err:#}", i + 1);
+                            pause_without_capture(i, screen.hwnd, wv);
+                            screen.pause = Pause::Paused;
+                        }
+                    }
+                }
+                (Pause::Capturing(since), true)
+                    if now.wrapping_sub(since) >= CAPTURE_TIMEOUT_TICKS =>
+                {
+                    log::warn!(
+                        "screen {}: WebView2 sent no picture within 2 seconds",
+                        i + 1
+                    );
+                    pause_without_capture(i, screen.hwnd, wv);
+                    screen.pause = Pause::Paused;
                 }
                 (Pause::Paused, false) => {
-                    log::info!("screen {} is uncovered; resuming", i + 1);
+                    log::info!("screen {}: resuming", i + 1);
                     pause::thaw(wv);
                     pause::clear_snapshot(screen.hwnd);
                     screen.pause = Pause::Live;
                 }
-                (Pause::Capturing | Pause::Failed, false) => screen.pause = Pause::Live,
+                (Pause::Capturing(_), false) => screen.pause = Pause::Live,
+                (Pause::Live, false)
+                    if !screen.warming && now.wrapping_sub(screen.warm_at) < u32::MAX / 2 =>
+                {
+                    // Time for a spare picture.
+                    let host = screen.hwnd.0 as isize;
+                    screen.warm_at = now.wrapping_add(WARM_EVERY_TICKS);
+                    match pause::capture(wv, move |png| {
+                        PENDING.with(|p| p.borrow_mut().captures.push((host, png)));
+                    }) {
+                        Ok(()) => screen.warming = true,
+                        Err(err) => {
+                            log::warn!("screen {}: couldn't take a picture: {err:#}", i + 1)
+                        }
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    /// A picture came back: show it and freeze that screen's web view.
+    /// A picture came back: keep it, and if the screen is waiting to pause, pause it.
     fn finish_capture(&mut self, host: isize, png: Option<Vec<u8>>) {
         let Some((i, screen)) = self
             .screens
@@ -600,30 +704,33 @@ impl State {
         else {
             return; // the wallpaper was rebuilt meanwhile
         };
-        if screen.pause != Pause::Capturing {
-            return; // uncovered before the picture arrived
+        screen.warming = false;
+        match &png {
+            Some(png) => {
+                log::debug!("screen {}: got a picture ({} bytes)", i + 1, png.len());
+                screen.picture = Some(png.clone());
+            }
+            None => log::warn!("screen {}: WebView2 couldn't take a picture", i + 1),
+        }
+        if !matches!(screen.pause, Pause::Capturing(_)) {
+            return; // a spare picture, or uncovered before it arrived
         }
         let Some(wv) = &screen.webview else { return };
-        let shown = png.as_deref().map(|png| {
-            if let Some(path) = pause::save_snapshot(i, png) {
-                log::debug!("saved screen {} picture to {}", i + 1, path.display());
-            }
-            pause::set_snapshot(screen.hwnd, png)
-        });
+        let shown = match &png {
+            Some(png) => show_picture(i, screen.hwnd, png),
+            None => Err(anyhow!("no picture")),
+        };
         match shown {
-            Some(Ok(())) => {
+            Ok(()) => {
+                log::info!("screen {}: paused", i + 1);
                 pause::freeze(wv);
-                screen.pause = Pause::Paused;
             }
-            Some(Err(err)) => {
-                log::warn!("couldn't show the picture of screen {}: {err:#}", i + 1);
-                screen.pause = Pause::Failed;
-            }
-            None => {
-                log::warn!("couldn't take a picture of screen {}", i + 1);
-                screen.pause = Pause::Failed;
+            Err(err) => {
+                log::warn!("screen {}: couldn't show the picture: {err:#}", i + 1);
+                pause_without_capture(i, screen.hwnd, wv);
             }
         }
+        screen.pause = Pause::Paused;
     }
 
     /// Removes our windows. On quit in the classic layout, asks Windows to repaint
@@ -905,6 +1012,24 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> BOOL {
         return BOOL(1);
     }
     BOOL(0)
+}
+
+/// Saves a screen's picture to the temp folder and makes its host paint it.
+fn show_picture(i: usize, host: HWND, png: &[u8]) -> Result<()> {
+    if let Some(path) = pause::save_snapshot(i, png) {
+        log::debug!("saved screen {} picture to {}", i + 1, path.display());
+    }
+    pause::set_snapshot(host, png)
+}
+
+/// Pauses a screen when WebView2 gave no picture: Windows draws the window
+/// into a bitmap instead. The screen pauses either way, since it's hidden.
+fn pause_without_capture(i: usize, host: HWND, wv: &WebView) {
+    match pause::print_window(host) {
+        Ok(()) => log::info!("screen {}: paused on a picture from Windows", i + 1),
+        Err(err) => log::warn!("screen {}: paused without a picture ({err:#})", i + 1),
+    }
+    pause::freeze(wv);
 }
 
 fn monitors() -> Vec<RECT> {
