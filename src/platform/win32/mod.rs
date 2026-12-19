@@ -1,18 +1,22 @@
 //! Windows: one host window per monitor, each a child window placed between the
 //! wallpaper and the desktop icons (see `desktop.rs`), with a WebView2 inside.
+//! Plus the WebWallpaper window (theme store and settings), opened from the tray.
 
 mod desktop;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::num::NonZeroIsize;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, GetStockObject, MapWindowPoints, BLACK_BRUSH, HBRUSH,
     HDC, HMONITOR, MONITORINFO,
@@ -21,30 +25,51 @@ use windows::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_C_EVENT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindow,
-    IsWindow, KillTimer, MessageBoxW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, GW_HWNDPREV, LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MSG,
-    SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_QUIT,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowExW, GetMessageW, GetSystemMetrics, GetWindow, IsIconic, IsWindow, KillTimer,
+    MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, ASFW_ANY, CW_USEDEFAULT, GW_HWNDPREV, HWND_MESSAGE,
+    LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_QUIT, WM_TIMER, WNDCLASSW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_OVERLAPPEDWINDOW,
 };
 use wry::raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
-use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{
+    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+};
 
 use self::desktop::Layout;
 use crate::app::App;
-use crate::content::PROTOCOL;
+use crate::content::{self, PROTOCOL};
 use crate::tray::{Action, Tray};
+use crate::ui::{self, Effect, Ui, UI_PROTOCOL};
 
 const CLASS_NAME: PCWSTR = w!("WebWallpaperHost");
+const WINDOW_CLASS: PCWSTR = w!("WebWallpaperWindow");
+/// Hidden window that receives wake-ups from worker threads and "open the
+/// window" requests from a second copy of the program.
+const MSG_CLASS: PCWSTR = w!("WebWallpaperMessages");
+const WM_APP_WAKE: u32 = WM_APP + 1;
+const WM_APP_OPEN: u32 = WM_APP + 2;
+/// Full-screen check every second.
+const PAUSE_EVERY_TICKS: u32 = 4;
 const TICK_MS: u32 = 250;
 /// Health checks (Explorer restarts, z-order, monitor changes) every 2 seconds.
 const CHECK_EVERY_TICKS: u32 = 8;
@@ -56,10 +81,27 @@ const BROWSER_ARGS: &str =
      --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required";
 
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Things window procedures and web view callbacks hand to the main loop.
+#[derive(Default)]
+struct Pending {
+    ipc: Vec<String>,
+    open: bool,
+    close: bool,
+    wake: bool,
+}
+
+impl Pending {
+    fn any(&self) -> bool {
+        !self.ipc.is_empty() || self.open || self.close || self.wake
+    }
+}
 
 thread_local! {
     /// Host windows that got WM_DESTROY (e.g. Explorer restarted and took them down).
     static DESTROYED: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
 }
 
 pub fn show_error(msg: &str) {
@@ -108,8 +150,16 @@ struct Screen {
     webview: Option<WebView>,
 }
 
+struct AppWindow {
+    hwnd: HWND,
+    webview: WebView,
+}
+
 struct State {
     app: App,
+    ui: Ui,
+    window: Option<AppWindow>,
+    paused: bool,
     tray: Option<Tray>,
     context: WebContext,
     layout: Option<Layout>,
@@ -119,12 +169,18 @@ struct State {
     last_error: Option<String>,
 }
 
-pub fn run(app: App) -> Result<()> {
+pub fn run(app: App, open_window: bool) -> Result<()> {
     unsafe {
         // Only one copy at a time, or two wallpapers would stack up.
         // The handle is never closed, so the mutex lives as long as the process.
         let _mutex = CreateMutexW(None, true, w!("Local\\WebWallpaperRs.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Starting it again opens the running copy's window instead.
+            if let Ok(other) = FindWindowExW(Some(HWND_MESSAGE), None, MSG_CLASS, None) {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(Some(other), WM_APP_OPEN, WPARAM(0), LPARAM(0));
+                return Ok(());
+            }
             return Err(anyhow!(
                 "WebWallpaper is already running (look for its tray icon)"
             ));
@@ -146,13 +202,57 @@ pub fn run(app: App) -> Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(anyhow!("RegisterClassW failed"));
         }
+        let window_class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: WINDOW_CLASS,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            ..Default::default()
+        };
+        let msg_class = WNDCLASSW {
+            lpfnWndProc: Some(msg_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: MSG_CLASS,
+            ..Default::default()
+        };
+        if RegisterClassW(&window_class) == 0 || RegisterClassW(&msg_class) == 0 {
+            return Err(anyhow!("RegisterClassW failed"));
+        }
+        let msg_hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            MSG_CLASS,
+            w!("WebWallpaper"),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .context("couldn't create the message window")?;
+        MSG_HWND.store(msg_hwnd.0 as isize, Ordering::SeqCst);
     }
+
+    // Worker threads wake the main loop with a posted message (thread messages
+    // would get lost while a dialog runs its own loop).
+    let wake: ui::Waker = Arc::new(|| {
+        let hwnd = HWND(MSG_HWND.load(Ordering::SeqCst) as _);
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+        }
+    });
 
     let data_dir = dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("webwallpaper")
         .join("WebView2");
     let mut state = State {
+        ui: Ui::new(wake),
+        window: None,
+        paused: false,
         tray: None,
         context: WebContext::new(Some(data_dir)),
         layout: None,
@@ -172,6 +272,9 @@ pub fn run(app: App) -> Result<()> {
             None
         }
     };
+    if open_window {
+        state.open_window();
+    }
 
     let timer = unsafe { SetTimer(None, 0, TICK_MS, None) };
     let mut msg = MSG::default();
@@ -190,10 +293,14 @@ pub fn run(app: App) -> Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if PENDING.with(|p| p.borrow().any()) {
+            state.pump();
+        }
     }
     unsafe {
         let _ = KillTimer(None, timer);
     }
+    state.close_window();
     state.detach(true);
     Ok(())
 }
@@ -242,7 +349,198 @@ impl State {
                      Microsoft Edge WebView2 Runtime from microsoft.com"
                 )
             })?;
+        if self.app.config.mute {
+            set_muted(&webview, true);
+        }
+        if self.app.config.zoom != 1.0 {
+            let _ = webview.zoom(self.app.config.zoom);
+        }
         Ok(webview)
+    }
+
+    /// Opens the WebWallpaper window, or brings it to the front.
+    fn open_window(&mut self) {
+        if let Some(w) = &self.window {
+            unsafe {
+                if IsIconic(w.hwnd).as_bool() {
+                    let _ = ShowWindow(w.hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(w.hwnd);
+            }
+            return;
+        }
+        match self.create_window() {
+            Ok(w) => self.window = Some(w),
+            Err(err) => {
+                log::warn!("{err:#}");
+                show_error(&format!("{err:#}"));
+            }
+        }
+    }
+
+    fn create_window(&mut self) -> Result<AppWindow> {
+        let hwnd = unsafe {
+            let scale = GetDpiForSystem().max(96) as f64 / 96.0;
+            let (w, h) = ((1100.0 * scale) as i32, (760.0 * scale) as i32);
+            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let (x, y) = if sw > w && sh > h {
+                ((sw - w) / 2, (sh - h) / 2)
+            } else {
+                (CW_USEDEFAULT, CW_USEDEFAULT)
+            };
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WINDOW_CLASS,
+                w!("WebWallpaper"),
+                WS_OVERLAPPEDWINDOW,
+                x,
+                y,
+                w.min(sw.max(640)),
+                h.min(sh.max(480)),
+                None,
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )
+            .context("couldn't create the WebWallpaper window")?;
+            // Dark title bar to match the page (ignored before Windows 10 20H1).
+            let dark = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const BOOL as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            hwnd
+        };
+        let origin = content::scheme_url(UI_PROTOCOL, "");
+        let webview = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_url(ui::url())
+            // Same arguments as the wallpaper views: WebView2 needs them to
+            // match for every view sharing a data folder.
+            .with_additional_browser_args(BROWSER_ARGS)
+            .with_background_color((23, 23, 27, 255))
+            .with_devtools(cfg!(debug_assertions))
+            .with_custom_protocol(UI_PROTOCOL.into(), |_id, req| ui::handle_request(req))
+            .with_ipc_handler(|req| PENDING.with(|p| p.borrow_mut().ipc.push(req.into_body())))
+            // The page never leaves itself; links open in the browser through the app.
+            .with_navigation_handler(move |url| url.starts_with(&origin))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .build(&Host(hwnd))
+            .map_err(|e| {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                anyhow!("couldn't start WebView2 for the window ({e})")
+            })?;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        let _ = webview.focus();
+        Ok(AppWindow { hwnd, webview })
+    }
+
+    fn close_window(&mut self) {
+        if let Some(w) = self.window.take() {
+            drop(w.webview);
+            unsafe {
+                let _ = DestroyWindow(w.hwnd);
+            }
+        }
+    }
+
+    /// Handles what window procedures and worker threads queued up.
+    fn pump(&mut self) {
+        let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        if pending.close {
+            self.close_window();
+        }
+        if pending.open {
+            self.open_window();
+        }
+        let mut effects = Vec::new();
+        for body in &pending.ipc {
+            effects.extend(self.ui.handle(&mut self.app, body));
+        }
+        effects.extend(self.ui.poll(&mut self.app));
+        self.apply(effects);
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>) {
+        let mut queue: std::collections::VecDeque<Effect> = effects.into();
+        while let Some(effect) = queue.pop_front() {
+            match effect {
+                Effect::Load(url) => self.for_each_view(|wv| {
+                    if let Err(err) = wv.load_url(&url) {
+                        log::warn!("load failed: {err}");
+                    }
+                }),
+                Effect::Reload => self.for_each_view(|wv| {
+                    let _ = wv.reload();
+                }),
+                Effect::Mute(m) => self.for_each_view(|wv| set_muted(wv, m)),
+                Effect::Zoom(z) => self.for_each_view(|wv| {
+                    let _ = wv.zoom(z);
+                }),
+                Effect::Rebuild => {
+                    self.detach(false);
+                    self.paused = false;
+                    if let Err(err) = self.attach() {
+                        let msg = format!("{err:#}");
+                        log::warn!("{msg}");
+                        self.last_error = Some(msg.clone());
+                        self.detach(false);
+                        queue.push_back(Effect::Send(serde_json::json!({
+                            "type": "toast", "text": msg, "error": true
+                        })));
+                    }
+                }
+                Effect::Send(msg) => {
+                    if let Some(w) = &self.window {
+                        let _ = w.webview.evaluate_script(&ui::script_for(&msg));
+                    }
+                }
+                Effect::TrayChanged => {
+                    if let Some(tray) = &mut self.tray {
+                        if let Err(err) = tray.refresh(&self.app) {
+                            log::warn!("couldn't update the tray menu: {err:#}");
+                        }
+                    }
+                }
+                Effect::PickZip => {
+                    let owner = self.window.as_ref().map(|w| w.hwnd);
+                    let path = pick_zip(owner);
+                    queue.extend(self.ui.zip_picked(&mut self.app, path));
+                }
+            }
+        }
+    }
+
+    fn for_each_view(&self, mut f: impl FnMut(&WebView)) {
+        for s in &self.screens {
+            if let Some(wv) = &s.webview {
+                f(wv);
+            }
+        }
+    }
+
+    /// Stops drawing while a full-screen app is in front, and starts again after.
+    fn check_fullscreen(&mut self) {
+        let busy = self.app.config.pause_fullscreen
+            && unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| {
+                s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
+            });
+        if busy != self.paused {
+            log::info!(
+                "{} the wallpaper",
+                if busy { "pausing" } else { "resuming" }
+            );
+            self.paused = busy;
+            self.for_each_view(|wv| {
+                let _ = wv.set_visible(!busy);
+            });
+        }
     }
 
     /// Removes our windows. On quit in the classic layout, asks Windows to repaint
@@ -264,34 +562,29 @@ impl State {
 
     /// Runs every 250 ms. Returns true when the app should quit.
     fn tick(&mut self) -> bool {
-        if let Some(tray) = &self.tray {
-            for action in tray.poll() {
-                match action {
-                    Action::ShowTheme(id) => {
-                        let url = self.app.switch_theme(id.as_deref());
-                        tray.mark_current(self.app.current_theme_id());
-                        for s in &self.screens {
-                            if let Some(wv) = &s.webview {
-                                if let Err(err) = wv.load_url(&url) {
-                                    log::warn!("load failed: {err}");
-                                }
-                            }
-                        }
+        let actions = self.tray.as_ref().map(Tray::poll).unwrap_or_default();
+        for action in actions {
+            match action {
+                Action::OpenWindow => self.open_window(),
+                Action::ShowTheme(id) => {
+                    let url = self.app.switch_theme(id.as_deref());
+                    if let Some(tray) = &self.tray {
+                        tray.mark_current(&self.app);
                     }
-                    Action::Reload => {
-                        for s in &self.screens {
-                            if let Some(wv) = &s.webview {
-                                let _ = wv.reload();
-                            }
-                        }
-                    }
-                    Action::OpenFolder => self.app.open_themes_folder(),
-                    Action::Quit => return true,
+                    let state = self.ui.state(&self.app);
+                    self.apply(vec![Effect::Load(url), state]);
                 }
+                Action::Reload => self.apply(vec![Effect::Reload]),
+                Action::OpenFolder => self.app.open_themes_folder(),
+                Action::Quit => return true,
             }
         }
+        self.pump();
 
         self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks % PAUSE_EVERY_TICKS == 0 && !self.screens.is_empty() {
+            self.check_fullscreen();
+        }
         if self.ticks % CHECK_EVERY_TICKS == 0 {
             self.check_health();
         }
@@ -317,6 +610,7 @@ impl State {
                 }
             );
             self.detach(false);
+            self.paused = false;
             DESTROYED.with(|d| d.borrow_mut().clear());
             if let Err(err) = self.attach() {
                 // Explorer may still be starting; try again on the next check.
@@ -430,6 +724,87 @@ unsafe extern "system" fn host_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_CLOSE => {
+            // The main loop drops the web view first, then destroys the window.
+            PENDING.with(|p| p.borrow_mut().close = true);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let scale = GetDpiForSystem().max(96) as i32;
+            let info = &mut *(lparam.0 as *mut MINMAXINFO);
+            info.ptMinTrackSize = POINT {
+                x: 640 * scale / 96,
+                y: 480 * scale / 96,
+            };
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn msg_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_APP_WAKE => {
+            PENDING.with(|p| p.borrow_mut().wake = true);
+            LRESULT(0)
+        }
+        WM_APP_OPEN => {
+            PENDING.with(|p| p.borrow_mut().open = true);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn set_muted(webview: &WebView, muted: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+    use windows::core::Interface;
+    match webview.webview().cast::<ICoreWebView2_8>() {
+        Ok(wv) => unsafe {
+            if let Err(err) = wv.SetIsMuted(muted) {
+                log::warn!("couldn't change mute: {err}");
+            }
+        },
+        Err(_) => log::warn!("this WebView2 version can't mute; update the WebView2 Runtime"),
+    }
+}
+
+/// Asks for a theme .zip with the standard Open dialog.
+fn pick_zip(owner: Option<HWND>) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 4096];
+    let filter: Vec<u16> = "Theme files (*.zip)\0*.zip\0All files\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner.unwrap_or_default(),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: w!("Install a WebWallpaper theme"),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
 unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> BOOL {

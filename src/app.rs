@@ -43,6 +43,18 @@ impl App {
         self.content.start_url()
     }
 
+    /// Shows a web page instead of a theme, and saves it.
+    pub fn show_url(&mut self, url: &str) {
+        self.config.url = url.to_string();
+        if let Err(err) = self.config.save() {
+            log::warn!("couldn't save settings: {err:#}");
+        }
+        let content = Content::Url(url.to_string());
+        self.server.set_content(&content);
+        log::info!("showing {url}");
+        self.content = content;
+    }
+
     pub fn current_theme_id(&self) -> Option<&str> {
         match &self.content {
             Content::Theme(t) => Some(&t.id),

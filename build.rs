@@ -3,6 +3,14 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=windows/app.manifest");
+    // Theme store settings can be baked in at build time (see src/store.rs).
+    for var in [
+        "FIREBASE_API_KEY",
+        "FIREBASE_PROJECT_ID",
+        "FIREBASE_DATABASE_ID",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if os == "windows" && target_env == "msvc" {

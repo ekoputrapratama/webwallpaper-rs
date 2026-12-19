@@ -1,0 +1,121 @@
+//! Starting WebWallpaper when the user signs in.
+//!
+//! - Windows: a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+//! - Linux: `~/.config/autostart/webwallpaper.desktop` (XDG autostart).
+
+use anyhow::Result;
+
+#[cfg(windows)]
+mod imp {
+    use anyhow::{anyhow, Result};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+    };
+
+    const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    const VALUE: PCWSTR = w!("WebWallpaper");
+
+    pub fn is_enabled() -> bool {
+        let mut size = 0u32;
+        unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                KEY,
+                VALUE,
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut size),
+            )
+            .is_ok()
+        }
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        if enabled {
+            let exe = std::env::current_exe()?;
+            let cmd = format!("\"{}\"", exe.display());
+            let data: Vec<u16> = cmd.encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    KEY,
+                    VALUE,
+                    REG_SZ.0,
+                    Some(data.as_ptr().cast()),
+                    (data.len() * 2) as u32,
+                )
+                .ok()
+                .map_err(|e| anyhow!("couldn't add WebWallpaper to sign-in apps: {e}"))
+            }
+        } else {
+            let err = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, VALUE) };
+            if err.is_ok() || err == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(anyhow!(
+                    "couldn't remove WebWallpaper from sign-in apps: {err:?}"
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use anyhow::{Context, Result};
+
+    fn entry_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("autostart").join("webwallpaper.desktop"))
+    }
+
+    pub fn desktop_entry(exe: &str) -> String {
+        // Exec needs quoting when the path has spaces; backslashes and quotes escaped.
+        let quoted = format!("\"{}\"", exe.replace('\\', "\\\\").replace('"', "\\\""));
+        format!(
+            "[Desktop Entry]\nType=Application\nName=WebWallpaper\n\
+             Comment=Live web wallpaper\nExec={quoted}\nTerminal=false\n\
+             X-GNOME-Autostart-enabled=true\n"
+        )
+    }
+
+    pub fn is_enabled() -> bool {
+        entry_path().is_some_and(|p| p.is_file())
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let path = entry_path().context("no config folder")?;
+        if enabled {
+            let exe = std::env::current_exe()?;
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, desktop_entry(&exe.to_string_lossy()))
+                .with_context(|| format!("couldn't write {}", path.display()))?;
+        } else if path.exists() {
+            fs::remove_file(&path)
+                .with_context(|| format!("couldn't remove {}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn is_enabled() -> bool {
+    imp::is_enabled()
+}
+
+pub fn set(enabled: bool) -> Result<()> {
+    imp::set(enabled)
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn desktop_entry_quotes_the_path() {
+        let e = super::imp::desktop_entry("/opt/My Apps/webwallpaper");
+        assert!(e.contains("Exec=\"/opt/My Apps/webwallpaper\"\n"));
+    }
+}

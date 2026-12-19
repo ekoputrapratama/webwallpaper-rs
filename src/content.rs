@@ -69,12 +69,17 @@ impl Content {
 
 /// URL of `path` inside the served theme, in the form each platform's web view expects.
 pub fn protocol_url(path: &str) -> String {
+    scheme_url(PROTOCOL, path)
+}
+
+/// URL of `path` under any of our custom protocols.
+pub fn scheme_url(scheme: &str, path: &str) -> String {
     let path = path.trim_start_matches('/');
     if cfg!(windows) {
         // WebView2 maps custom protocols to http://<name>.<host>/
-        format!("http://{PROTOCOL}.localhost/{path}")
+        format!("http://{scheme}.localhost/{path}")
     } else {
-        format!("{PROTOCOL}://localhost/{path}")
+        format!("{scheme}://localhost/{path}")
     }
 }
 
@@ -140,7 +145,11 @@ pub fn resolve(root: &Path, request_path: &str) -> Option<PathBuf> {
     (canon.starts_with(&canon_root) && canon.is_file()).then_some(canon)
 }
 
-fn respond(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
+pub(crate) fn respond(
+    status: StatusCode,
+    mime: &str,
+    body: Vec<u8>,
+) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, mime)
@@ -151,7 +160,7 @@ fn respond(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Cow<'stati
         .unwrap()
 }
 
-fn not_found() -> Response<Cow<'static, [u8]>> {
+pub(crate) fn not_found() -> Response<Cow<'static, [u8]>> {
     respond(StatusCode::NOT_FOUND, "text/plain", b"not found".to_vec())
 }
 

@@ -20,6 +20,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
+        # The theme store's Firebase settings, from the repository's secrets.
+        # Without them the build works but the Browse tab says the store isn't set up.
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_DATABASE_ID: ${{ secrets.FIREBASE_DATABASE_ID }}
       - uses: actions/upload-artifact@v4
         with:
           name: webwallpaper-linux-x64
@@ -35,6 +41,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
+        # The theme store's Firebase settings, from the repository's secrets.
+        # Without them the build works but the Browse tab says the store isn't set up.
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_DATABASE_ID: ${{ secrets.FIREBASE_DATABASE_ID }}
       - name: Package
         shell: pwsh
         run: |

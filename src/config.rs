@@ -19,6 +19,12 @@ pub struct Config {
     /// Windows only: how to find the layer behind the icons.
     /// `auto`, `classic` (Windows 10 / 11 before 24H2) or `raised` (Windows 11 24H2+).
     pub windows_mode: String,
+    /// Silence the wallpaper's sound.
+    pub mute: bool,
+    /// Windows only: stop drawing while a full-screen app or game is in front.
+    pub pause_fullscreen: bool,
+    /// Page zoom for the wallpaper, 1.0 = 100%.
+    pub zoom: f64,
 }
 
 impl Default for Config {
@@ -28,6 +34,9 @@ impl Default for Config {
             theme: String::new(),
             autoplay: true,
             windows_mode: "auto".into(),
+            mute: false,
+            pause_fullscreen: true,
+            zoom: 1.0,
         }
     }
 }
@@ -71,5 +80,7 @@ mod tests {
         assert_eq!(cfg.theme, "sakura");
         assert!(cfg.autoplay);
         assert_eq!(cfg.windows_mode, "auto");
+        assert!(cfg.pause_fullscreen);
+        assert_eq!(cfg.zoom, 1.0);
     }
 }
