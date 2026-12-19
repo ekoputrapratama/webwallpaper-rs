@@ -142,24 +142,14 @@ impl Tray {
     }
 }
 
-/// A small glowing-circle icon, drawn in code so no image files are needed.
+/// The app icon: from the program's resources on Windows (so it matches the
+/// .exe), otherwise from the 32×32 copy in assets/.
 fn make_icon() -> Icon {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    let c = (N as f32 - 1.0) / 2.0;
-    for y in 0..N {
-        for x in 0..N {
-            let (dx, dy) = (x as f32 - c, y as f32 - c);
-            let d = (dx * dx + dy * dy).sqrt() / c;
-            let alpha = ((1.0 - d) * 4.0).clamp(0.0, 1.0);
-            let t = y as f32 / N as f32;
-            rgba.extend_from_slice(&[
-                (60.0 + 120.0 * t) as u8,
-                (140.0 + 60.0 * (1.0 - t)) as u8,
-                235,
-                (alpha * 255.0) as u8,
-            ]);
-        }
+    #[cfg(windows)]
+    if let Ok(icon) = Icon::from_resource(1, Some((32, 32))) {
+        return icon;
     }
-    Icon::from_rgba(rgba, N, N).expect("valid icon")
+    Icon::from_rgba(ICON_32.to_vec(), 32, 32).expect("valid icon")
 }
+
+const ICON_32: &[u8] = include_bytes!("../assets/icon-32.rgba");

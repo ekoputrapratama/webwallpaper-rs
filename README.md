@@ -94,6 +94,12 @@ same thing everywhere. Screens are numbered left to right.
 
 Closing the window keeps the wallpaper running; quit from the tray menu.
 
+**Pause during full-screen apps** (Windows): when the app in front fills a
+screen, that screen's wallpaper is replaced by a still picture of itself (also
+saved as `%TEMP%\webwallpaper\screen-N.png`) and the page is suspended, so it
+uses no CPU or GPU. It comes back live when the full-screen app closes or
+loses focus. Your Windows wallpaper setting isn't changed.
+
 ### Connecting to the theme store
 
 The store reads the website's public Firestore catalog, so the app needs the
@@ -181,4 +187,5 @@ full notes. In short:
 ## Not done yet
 
 - Pausing during full-screen apps on Linux
+- An installer (for now, unzip and run)
 - Likes and download counts from the app (the store only allows signed-in users to change them)

@@ -34,8 +34,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_Controls_Dialogs",
     "Win32_Graphics_Dwm",
+    "Win32_System_Com",
 ] }
 webview2-com = "0.39"
+png = "0.18"
 # Windows' own TLS (schannel): uses the system's trusted certificates.
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 
@@ -44,6 +46,9 @@ gtk = "0.19"
 webkit2gtk = { version = "3", features = ["v2_38"] }
 libloading = "0.8"
 ureq = "3"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 tempfile = "3"
