@@ -116,19 +116,26 @@ fn socket_path() -> PathBuf {
 
 /// Becomes the only running copy. Returns false when another copy is running
 /// (it has been asked to open its window).
-fn claim_single_instance() -> bool {
+/// Returns false when another copy runs; unless `background`, asks it to open its window.
+fn claim_single_instance(background: bool) -> bool {
     let path = socket_path();
     if let Ok(mut other) = UnixStream::connect(&path) {
-        let _ = other.write_all(b"open\n");
+        if !background {
+            let _ = other.write_all(b"open\n");
+        }
         return false;
     }
     let _ = std::fs::remove_file(&path); // left behind by a crash
     match UnixListener::bind(&path) {
         Ok(listener) => {
             std::thread::spawn(move || {
-                for conn in listener.incoming().flatten() {
-                    drop(conn);
-                    OPEN_REQUESTED.store(true, Ordering::SeqCst);
+                for mut conn in listener.incoming().flatten() {
+                    // Only an "open" line asks for the window; a bare connection
+                    // (a sign-in start finding us already running) doesn't.
+                    let mut buf = [0u8; 5];
+                    if std::io::Read::read_exact(&mut conn, &mut buf).is_ok() && &buf == b"open\n" {
+                        OPEN_REQUESTED.store(true, Ordering::SeqCst);
+                    }
                 }
             });
         }
@@ -137,9 +144,13 @@ fn claim_single_instance() -> bool {
     true
 }
 
-pub fn run(app: App, open_window: bool) -> Result<()> {
-    if !claim_single_instance() {
-        log::info!("already running; asked it to open its window");
+pub fn run(app: App, open_window: bool, background: bool) -> Result<()> {
+    if !claim_single_instance(background) {
+        if background {
+            log::info!("already running; nothing to do for a sign-in start");
+        } else {
+            log::info!("already running; asked it to open its window");
+        }
         return Ok(());
     }
     gtk::init().context("GTK couldn't start")?;

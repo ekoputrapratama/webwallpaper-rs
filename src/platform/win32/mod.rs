@@ -213,12 +213,18 @@ struct State {
     last_error: Option<String>,
 }
 
-pub fn run(app: App, open_window: bool) -> Result<()> {
+/// `background`: started at sign-in, so if a copy is already running, leave it
+/// alone instead of opening its window.
+pub fn run(app: App, open_window: bool, background: bool) -> Result<()> {
     unsafe {
         // Only one copy at a time, or two wallpapers would stack up.
         // The handle is never closed, so the mutex lives as long as the process.
         let _mutex = CreateMutexW(None, true, w!("Local\\WebWallpaperRs.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if background {
+                log::info!("already running; nothing to do for a sign-in start");
+                return Ok(());
+            }
             // Starting it again opens the running copy's window instead.
             if let Ok(other) = FindWindowExW(Some(HWND_MESSAGE), None, MSG_CLASS, None) {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);

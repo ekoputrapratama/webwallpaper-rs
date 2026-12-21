@@ -38,6 +38,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_Xps",
     "Win32_Storage_Packaging_Appx",
     "ApplicationModel",
+    "ApplicationModel_Activation",
     "Foundation",
 ] }
 webview2-com = "0.39"
