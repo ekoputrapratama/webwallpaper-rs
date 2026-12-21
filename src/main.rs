@@ -19,9 +19,12 @@ const HELP: &str = "\
 webwallpaper - a web page or WebGL theme as your desktop background
 
 USAGE:
-  webwallpaper                    Run with the saved settings (opens the
-                                  window if it's already running)
-  webwallpaper --open             Also open the theme store and settings window
+  webwallpaper                    Run with the saved settings and open the
+                                  theme store and settings window
+  webwallpaper --background       Start only the wallpaper, with no window, and
+                                  do nothing if it's already running (used when
+                                  starting at sign-in)
+  webwallpaper --open             Open the window even with --theme/--url/--install
   webwallpaper --theme <id>       Show an installed theme (and remember it)
   webwallpaper --url <address>    Show a web page (and remember it)
   webwallpaper --install <zip>    Install a theme .zip, then show it
@@ -42,6 +45,7 @@ struct Args {
     windows_mode: Option<String>,
     list: bool,
     open: bool,
+    background: bool,
     diagnose: bool,
     help: bool,
 }
@@ -67,6 +71,7 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args> {
             }
             "--list" | "-l" => args.list = true,
             "--open" | "--settings" => args.open = true,
+            "--background" | "--autostart" => args.background = true,
             "--diagnose" => args.diagnose = true,
             "--help" | "-h" => args.help = true,
             other => bail!("unknown option {other:?} (try --help)"),
@@ -184,8 +189,25 @@ fn real_main() -> Result<()> {
         return Ok(());
     }
 
-    log::info!("WebWallpaper {} starting", env!("CARGO_PKG_VERSION"));
-    platform::run(app::App::new(cfg), args.open || first_run)
+    // Started at sign-in (by the --background flag, or by Windows starting the
+    // installed package's startup task): wallpaper only, no window.
+    let background = args.background || autostart::launched_at_sign_in();
+    // Entries written by older versions start the app without --background.
+    autostart::refresh();
+    let open = !background
+        && (args.open
+            || first_run
+            || (args.theme.is_none() && args.url.is_none() && args.install.is_none()));
+    log::info!(
+        "WebWallpaper {} starting{}",
+        env!("CARGO_PKG_VERSION"),
+        if background {
+            " in the background (sign-in)"
+        } else {
+            ""
+        }
+    );
+    platform::run(app::App::new(cfg), open, background)
 }
 
 #[cfg(test)]
@@ -205,5 +227,7 @@ mod tests {
         assert!(p(&["--url"]).is_err());
         assert!(p(&["--bogus"]).is_err());
         assert!(p(&["--open"]).unwrap().open);
+        assert!(p(&["--background"]).unwrap().background);
+        assert!(p(&["--autostart"]).unwrap().background);
     }
 }

@@ -114,6 +114,9 @@ to match it exactly.
 - Without a certificate, it makes `webwallpaper-store.msix`, unsigned. Only
   the Store can take it (the Store signs it on upload).
 
+Store listing images (app tile icon, box art and poster) are in
+`windows/msix/store-listing/`, made by `tools/make_icon.py` with the app icon.
+
 Installed from a package, *Start at login* uses the package's startup task
 (also shown under *Settings → Apps → Startup*), and settings and the log live
 in the package's own copy of `%APPDATA%`. To build the packages yourself, run

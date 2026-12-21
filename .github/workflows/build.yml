@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: System libraries
         run: |
+          # The runner's Microsoft package source isn't needed here and can
+          # fail to update (403), which would stop the whole job.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev libxdo-dev
