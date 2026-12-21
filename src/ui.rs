@@ -215,6 +215,7 @@ impl Ui {
                 out.push(Effect::Mute(app.config.mute));
             }
             "pauseFullscreen" => app.config.pause_fullscreen = flag()?,
+            "pauseIdle" => app.config.pause_idle = flag()?,
             "zoom" => {
                 let z = value
                     .as_f64()
@@ -448,6 +449,7 @@ impl Ui {
             "settings": {
                 "mute": app.config.mute,
                 "pauseFullscreen": app.config.pause_fullscreen,
+                "pauseIdle": app.config.pause_idle,
                 "zoom": app.config.zoom,
                 "startAtLogin": autostart::is_enabled(),
                 "windowsMode": app.config.windows_mode,
