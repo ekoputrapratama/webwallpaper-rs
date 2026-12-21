@@ -1,6 +1,6 @@
 [package]
 name = "webwallpaper"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Web pages and WebGL themes as a live desktop wallpaper on Windows and Linux"
 license = "MIT"
