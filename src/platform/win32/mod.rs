@@ -3,6 +3,7 @@
 //! Plus the WebWallpaper window (theme store and settings), opened from the tray.
 
 mod desktop;
+mod idle;
 mod pause;
 
 use std::cell::RefCell;
@@ -211,6 +212,9 @@ struct State {
     monitor_rects: Vec<RECT>,
     ticks: u32,
     last_error: Option<String>,
+    idle: idle::Idle,
+    /// The PC was left alone long enough to pause the wallpaper.
+    was_idle: bool,
 }
 
 /// `background`: started at sign-in, so if a copy is already running, leave it
@@ -310,6 +314,8 @@ pub fn run(app: App, open_window: bool, background: bool) -> Result<()> {
         screens: Vec::new(),
         monitor_rects: Vec::new(),
         ticks: 0,
+        idle: idle::Idle::default(),
+        was_idle: false,
         last_error: None,
         app,
     };
@@ -604,15 +610,27 @@ impl State {
         }
     }
 
-    /// Freezes every screen while a full-screen app covers any of them, and
-    /// wakes them all after.
+    /// Freezes every screen while a full-screen app covers any of them, or
+    /// while nobody is using the PC, and wakes them all after.
     fn check_fullscreen(&mut self) {
         let covered = if self.app.config.pause_fullscreen {
             pause::covered_screens(&self.monitor_rects)
         } else {
             vec![None; self.screens.len()]
         };
-        let any_covered = covered.iter().any(Option::is_some);
+        let idle = self.app.config.pause_idle && self.idle.is_idle();
+        if idle != self.was_idle {
+            log::info!(
+                "{}",
+                if idle {
+                    "no input for a while: pausing so the screen can dim"
+                } else {
+                    "input again: the wallpaper can play"
+                }
+            );
+            self.was_idle = idle;
+        }
+        let any_covered = idle || covered.iter().any(Option::is_some);
         let now = self.ticks;
         for (i, screen) in self.screens.iter_mut().enumerate() {
             let cover = covered.get(i).cloned().flatten().map(|c| c.what);

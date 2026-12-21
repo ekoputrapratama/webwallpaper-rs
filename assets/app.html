@@ -196,6 +196,10 @@
             <div class="label"><div>Pause during full-screen apps</div><div class="hint">Freezes the wallpaper on every screen on a still picture while a full-screen app or game is open, to save power.</div></div>
             <label class="switch"><input type="checkbox" id="set-pause"><span></span></label>
           </div>
+          <div class="row" data-only="windows">
+            <div class="label"><div>Let the screen turn off</div><div class="hint">Pauses the wallpaper when you haven't used the PC for a while, so your screen can dim and turn off on time. Videos otherwise keep it awake.</div></div>
+            <label class="switch"><input type="checkbox" id="set-idle"><span></span></label>
+          </div>
           <div class="row">
             <div class="label"><div>Zoom</div><div class="hint">Makes the wallpaper page larger or smaller.</div></div>
             <input type="range" id="set-zoom" min="50" max="200" step="10">
@@ -540,6 +544,7 @@ function localCard(t, isCurrent) {
 const setting = (key, value) => send({ cmd: "setting", key, value });
 $("set-mute").addEventListener("change", (e) => setting("mute", e.target.checked));
 $("set-pause").addEventListener("change", (e) => setting("pauseFullscreen", e.target.checked));
+$("set-idle").addEventListener("change", (e) => setting("pauseIdle", e.target.checked));
 $("set-login").addEventListener("change", (e) => setting("startAtLogin", e.target.checked));
 $("set-mode").addEventListener("change", (e) => setting("windowsMode", e.target.value));
 $("set-zoom").addEventListener("input", (e) => { $("zoom-val").textContent = e.target.value + "%"; });
@@ -553,6 +558,7 @@ function renderSettings() {
   const st = S.state, s = st.settings;
   $("set-mute").checked = s.mute;
   $("set-pause").checked = s.pauseFullscreen;
+  $("set-idle").checked = s.pauseIdle;
   $("set-login").checked = s.startAtLogin;
   $("set-mode").value = s.windowsMode;
   const z = Math.round(s.zoom * 100);

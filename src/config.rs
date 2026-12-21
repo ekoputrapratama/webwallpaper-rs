@@ -23,6 +23,9 @@ pub struct Config {
     pub mute: bool,
     /// Windows only: stop drawing while a full-screen app or game is in front.
     pub pause_fullscreen: bool,
+    /// Windows only: pause while nobody uses the PC, so the screen can dim
+    /// and turn off.
+    pub pause_idle: bool,
     /// Page zoom for the wallpaper, 1.0 = 100%.
     pub zoom: f64,
     /// Per-screen choices, numbered left to right. A screen with nothing set
@@ -55,6 +58,7 @@ impl Default for Config {
             windows_mode: "auto".into(),
             mute: false,
             pause_fullscreen: true,
+            pause_idle: true,
             zoom: 1.0,
             screens: Vec::new(),
         }
@@ -101,6 +105,7 @@ mod tests {
         assert!(cfg.autoplay);
         assert_eq!(cfg.windows_mode, "auto");
         assert!(cfg.pause_fullscreen);
+        assert!(cfg.pause_idle);
         assert_eq!(cfg.zoom, 1.0);
     }
 }
