@@ -80,6 +80,11 @@ pub fn diagnose() {
     }
 }
 
+/// Nothing pauses the wallpaper on Linux, so there's nothing to choose from.
+pub fn running_apps() -> Vec<crate::pause_apps::RunningApp> {
+    Vec::new()
+}
+
 struct Screen {
     window: gtk::Window,
     webview: WebView,

@@ -5,6 +5,7 @@
 mod desktop;
 mod idle;
 mod pause;
+mod running;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -56,6 +57,7 @@ use wry::{
 
 use self::desktop::Layout;
 use self::pause::Pause;
+pub use self::running::running_apps;
 use crate::app::App;
 use crate::content::{self, PROTOCOL};
 use crate::tray::{Action, Tray};
