@@ -26,6 +26,9 @@ pub struct Config {
     /// Windows only: pause while nobody uses the PC, so the screen can dim
     /// and turn off.
     pub pause_idle: bool,
+    /// Windows only: pause while one of these programs is open, even in a small
+    /// window. File names like `eden.exe`; an empty list turns this off.
+    pub pause_apps: Vec<String>,
     /// Page zoom for the wallpaper, 1.0 = 100%.
     pub zoom: f64,
     /// Per-screen choices, numbered left to right. A screen with nothing set
@@ -59,6 +62,7 @@ impl Default for Config {
             mute: false,
             pause_fullscreen: true,
             pause_idle: true,
+            pause_apps: crate::pause_apps::defaults(),
             zoom: 1.0,
             screens: Vec::new(),
         }
@@ -107,5 +111,28 @@ mod tests {
         assert!(cfg.pause_fullscreen);
         assert!(cfg.pause_idle);
         assert_eq!(cfg.zoom, 1.0);
+    }
+
+    #[test]
+    fn settings_saved_before_the_app_list_get_the_starting_list() {
+        // As 0.1.2 saves them.
+        let saved = r#"{"url":"","theme":"sakura","autoplay":true,"windows_mode":"auto",
+            "mute":true,"pause_fullscreen":false,"pause_idle":true,"zoom":1.5,
+            "screens":[{"url":"","theme":"rain","demo":false}]}"#;
+        let cfg: Config = serde_json::from_str(saved).unwrap();
+        assert_eq!(cfg.pause_apps, ["fritchii.exe", "eden.exe"]);
+        assert!(cfg.mute && !cfg.pause_fullscreen);
+        assert_eq!(cfg.screens[0].theme, "rain");
+    }
+
+    #[test]
+    fn an_emptied_app_list_stays_empty() {
+        let cfg = Config {
+            pause_apps: Vec::new(),
+            ..Config::default()
+        };
+        let text = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert!(back.pause_apps.is_empty());
     }
 }

@@ -21,6 +21,7 @@ use wry::http::{Request, Response, StatusCode};
 use crate::app::App;
 use crate::autostart;
 use crate::content::{self, Content};
+use crate::pause_apps;
 use crate::store::{self, StoreConfig, StoreItem};
 use crate::themes::{self, Theme};
 
@@ -192,6 +193,16 @@ impl Ui {
             "setting" => {
                 let value = msg.get("value").cloned().unwrap_or(Value::Null);
                 out.extend(self.change_setting(app, str_arg("key"), &value)?);
+                out.push(self.state(app));
+            }
+            "addPauseApp" => {
+                pause_apps::add(&mut app.config.pause_apps, str_arg("name"))?;
+                app.config.save()?;
+                out.push(self.state(app));
+            }
+            "removePauseApp" => {
+                pause_apps::remove(&mut app.config.pause_apps, str_arg("name"));
+                app.config.save()?;
                 out.push(self.state(app));
             }
             "reload" => out.push(Effect::Reload),
@@ -450,6 +461,7 @@ impl Ui {
                 "mute": app.config.mute,
                 "pauseFullscreen": app.config.pause_fullscreen,
                 "pauseIdle": app.config.pause_idle,
+                "pauseApps": app.config.pause_apps,
                 "zoom": app.config.zoom,
                 "startAtLogin": autostart::is_enabled(),
                 "windowsMode": app.config.windows_mode,
@@ -517,6 +529,11 @@ mod tests {
             ),
             "toast"
         ));
+        assert!(sends(
+            &ui.handle(&mut app, r#"{"cmd":"addPauseApp","name":"EDEN"}"#),
+            "toast"
+        ));
+        assert_eq!(app.config, Config::default());
     }
 
     #[test]
@@ -525,6 +542,13 @@ mod tests {
         let mut app = App::new(Config::default());
         let out = ui.handle(&mut app, r#"{"cmd":"ready"}"#);
         assert!(sends(&out, "state"));
+        let Effect::Send(state) = &out[0] else {
+            panic!("no state")
+        };
+        assert_eq!(
+            state["settings"]["pauseApps"],
+            json!(["fritchii.exe", "eden.exe"])
+        );
         assert_eq!(
             ui.handle(&mut app, r#"{"cmd":"installZip"}"#),
             vec![Effect::PickZip]

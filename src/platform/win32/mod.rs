@@ -78,6 +78,9 @@ const CAPTURE_TIMEOUT_TICKS: u32 = 8;
 /// 2 minutes, so a screen can pause at once without waiting for WebView2.
 const WARM_FIRST_TICKS: u32 = 20;
 const WARM_EVERY_TICKS: u32 = 480;
+/// While a listed app is open you can still see the wallpaper, so a page that
+/// just started loading gets 5 seconds to draw before it's paused.
+const SETTLE_TICKS: u32 = 20;
 const TICK_MS: u32 = 250;
 /// Health checks (Explorer restarts, z-order, monitor changes) every 2 seconds.
 const CHECK_EVERY_TICKS: u32 = 8;
@@ -167,6 +170,8 @@ struct Screen {
     warming: bool,
     /// What covered the screen at the last check, to log changes only.
     cover: Option<String>,
+    /// Tick at which a newly loaded page has had time to draw.
+    settled_at: u32,
 }
 
 impl Screen {
@@ -179,6 +184,7 @@ impl Screen {
             warm_at: now.wrapping_add(WARM_FIRST_TICKS),
             warming: false,
             cover: None,
+            settled_at: now.wrapping_add(SETTLE_TICKS),
         }
     }
 
@@ -186,6 +192,7 @@ impl Screen {
     fn page_changed(&mut self, now: u32) {
         self.picture = None;
         self.warm_at = now.wrapping_add(WARM_FIRST_TICKS);
+        self.settled_at = now.wrapping_add(SETTLE_TICKS);
         if self.pause != Pause::Live {
             if let Some(wv) = &self.webview {
                 pause::thaw(wv);
@@ -215,6 +222,8 @@ struct State {
     idle: idle::Idle,
     /// The PC was left alone long enough to pause the wallpaper.
     was_idle: bool,
+    /// The listed app that was open at the last check, to log changes only.
+    open_app: Option<String>,
 }
 
 /// `background`: started at sign-in, so if a copy is already running, leave it
@@ -316,6 +325,7 @@ pub fn run(app: App, open_window: bool, background: bool) -> Result<()> {
         ticks: 0,
         idle: idle::Idle::default(),
         was_idle: false,
+        open_app: None,
         last_error: None,
         app,
     };
@@ -610,9 +620,10 @@ impl State {
         }
     }
 
-    /// Freezes every screen while a full-screen app covers any of them, or
-    /// while nobody is using the PC, and wakes them all after.
-    fn check_fullscreen(&mut self) {
+    /// Freezes every screen while a full-screen app covers any of them, while
+    /// an app on the user's list is open, or while nobody is using the PC, and
+    /// wakes them all after.
+    fn check_pause(&mut self) {
         let covered = if self.app.config.pause_fullscreen {
             pause::covered_screens(&self.monitor_rects)
         } else {
@@ -630,7 +641,16 @@ impl State {
             );
             self.was_idle = idle;
         }
-        let any_covered = idle || covered.iter().any(Option::is_some);
+        let open_app = pause::open_app(&self.app.config.pause_apps);
+        if open_app != self.open_app {
+            match (&open_app, &self.open_app) {
+                (Some(app), _) => log::info!("{app} is open: pausing"),
+                (None, Some(app)) => log::info!("{app} is no longer open"),
+                (None, None) => {}
+            }
+            self.open_app = open_app.clone();
+        }
+        let hidden = idle || covered.iter().any(Option::is_some);
         let now = self.ticks;
         for (i, screen) in self.screens.iter_mut().enumerate() {
             let cover = covered.get(i).cloned().flatten().map(|c| c.what);
@@ -642,7 +662,9 @@ impl State {
                 screen.cover = cover.clone();
             }
             let Some(wv) = &screen.webview else { continue };
-            match (screen.pause, any_covered) {
+            let settled = reached(now, screen.settled_at);
+            let pause = hidden || (open_app.is_some() && (settled || screen.pause != Pause::Live));
+            match (screen.pause, pause) {
                 (Pause::Live, true) => {
                     // A hidden screen can use its spare picture at once. A
                     // screen you can still see gets a fresh one, so it doesn't
@@ -698,9 +720,7 @@ impl State {
                     screen.pause = Pause::Live;
                 }
                 (Pause::Capturing(_), false) => screen.pause = Pause::Live,
-                (Pause::Live, false)
-                    if !screen.warming && now.wrapping_sub(screen.warm_at) < u32::MAX / 2 =>
-                {
+                (Pause::Live, false) if !screen.warming && reached(now, screen.warm_at) => {
                     // Time for a spare picture.
                     let host = screen.hwnd.0 as isize;
                     screen.warm_at = now.wrapping_add(WARM_EVERY_TICKS);
@@ -798,7 +818,7 @@ impl State {
 
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks % PAUSE_EVERY_TICKS == 0 && !self.screens.is_empty() {
-            self.check_fullscreen();
+            self.check_pause();
         }
         if self.ticks % CHECK_EVERY_TICKS == 0 {
             self.check_health();
@@ -1036,6 +1056,11 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> BOOL {
         return BOOL(1);
     }
     BOOL(0)
+}
+
+/// Whether tick `at` has come, also after the counter wraps around.
+fn reached(now: u32, at: u32) -> bool {
+    now.wrapping_sub(at) < u32::MAX / 2
 }
 
 /// Saves a screen's picture to the temp folder and makes its host paint it.
