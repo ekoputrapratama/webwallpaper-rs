@@ -122,6 +122,13 @@
   .zoomval { width: 44px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
   .urlrow { display: flex; gap: 8px; width: 100%; margin-top: 10px; }
   .urlrow input { flex: 1; }
+  .applist { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; color: var(--muted); font-size: 12.5px; }
+  .app { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; background: var(--card);
+    border: 1px solid var(--line2); border-radius: 999px; padding: 2px 4px 2px 12px; color: var(--text); }
+  .app span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app button { border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 50%;
+    width: 24px; height: 24px; flex: none; font-size: 16px; line-height: 1; padding: 0; }
+  .app button:hover { color: var(--bad); background: var(--line); }
   select {
     -webkit-appearance: none; appearance: none; color: var(--text); cursor: pointer;
     background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a2a2ab' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center;
@@ -195,6 +202,14 @@
           <div class="row" data-only="windows">
             <div class="label"><div>Pause during full-screen apps</div><div class="hint">Freezes the wallpaper on every screen on a still picture while a full-screen app or game is open, to save power.</div></div>
             <label class="switch"><input type="checkbox" id="set-pause"><span></span></label>
+          </div>
+          <div class="row" style="flex-wrap: wrap" data-only="windows">
+            <div class="label"><div id="apps-label">Pause while these apps are open</div><div class="hint">Pauses the wallpaper on every screen while one of them has a window open, even a small or minimized one. To add an app, type its program name, like eden.exe. Task Manager's Details tab shows it.</div></div>
+            <div class="applist" id="pause-apps" role="list" aria-labelledby="apps-label"></div>
+            <div class="urlrow">
+              <input class="search" id="add-app" type="text" placeholder="Cemu.exe" aria-label="Program name" autocomplete="off" spellcheck="false">
+              <button class="btn" id="add-app-btn">Add</button>
+            </div>
           </div>
           <div class="row" data-only="windows">
             <div class="label"><div>Let the screen turn off</div><div class="hint">Pauses the wallpaper when you haven't used the PC for a while, so your screen can dim and turn off on time. Videos otherwise keep it awake.</div></div>
@@ -554,8 +569,25 @@ function showUrl() { const url = $("set-url").value.trim(); if (url) send({ cmd:
 $("show-url").addEventListener("click", showUrl);
 $("set-url").addEventListener("keydown", (e) => { if (e.key === "Enter") showUrl(); });
 
+function addApp() { const name = $("add-app").value.trim(); if (name) send({ cmd: "addPauseApp", name }); }
+$("add-app-btn").addEventListener("click", addApp);
+$("add-app").addEventListener("keydown", (e) => { if (e.key === "Enter") addApp(); });
+let shownApps = null;
+function renderPauseApps(apps) {
+  if (shownApps && shownApps.join("|") === apps.join("|")) return; // keep the keyboard focus
+  // What was typed stays until the app took it, so a typo can be fixed.
+  if (shownApps && apps.length > shownApps.length) $("add-app").value = "";
+  if (shownApps && apps.length < shownApps.length) $("add-app").focus();
+  shownApps = apps;
+  $("pause-apps").replaceChildren(...(apps.length ? apps.map((name) =>
+    h("div", { class: "app", role: "listitem" }, h("span", { title: name }, name),
+      h("button", { "aria-label": `Remove ${name}`, title: "Remove",
+        onclick() { send({ cmd: "removePauseApp", name }); } }, "×"))) : ["No apps yet."]));
+}
+
 function renderSettings() {
   const st = S.state, s = st.settings;
+  renderPauseApps(s.pauseApps || []);
   $("set-mute").checked = s.mute;
   $("set-pause").checked = s.pauseFullscreen;
   $("set-idle").checked = s.pauseIdle;

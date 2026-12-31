@@ -1,4 +1,5 @@
-//! Pausing a screen's wallpaper while a full-screen app covers it.
+//! Pausing a screen's wallpaper while a full-screen app covers it, or while an
+//! app on the user's list is open.
 //!
 //! A paused screen shows a still picture of its wallpaper painted by our host
 //! window, while the web view is hidden and suspended so it uses no CPU or GPU.
@@ -8,7 +9,7 @@
 //! touched.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Context, Result};
@@ -40,6 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use wry::{WebView, WebViewExtWindows};
+
+use crate::pause_apps;
 
 /// Where one screen's wallpaper stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +164,42 @@ unsafe fn app_window_rect(hwnd: HWND) -> Option<RECT> {
     }
 }
 
+/// The first app on `list` that has a window open, by its program file name.
+///
+/// Any normal window counts, minimized or on another virtual desktop too. A
+/// program with no window, like one that only sits in the tray, doesn't, or an
+/// app that starts with Windows would keep the wallpaper paused all day.
+pub fn open_app(list: &[String]) -> Option<String> {
+    unsafe extern "system" fn visit(hwnd: HWND, out: LPARAM) -> BOOL {
+        if unsafe { is_open_window(hwnd) } {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            unsafe { (*(out.0 as *mut BTreeSet<u32>)).insert(pid) };
+        }
+        BOOL(1)
+    }
+    if list.is_empty() {
+        return None;
+    }
+    let mut pids: BTreeSet<u32> = BTreeSet::new();
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut pids as *mut _ as isize));
+    }
+    pids.into_iter()
+        .filter_map(exe_name)
+        .find(|exe| pause_apps::contains(list, exe))
+}
+
+/// True for a window its app shows the user, even if it's minimized.
+unsafe fn is_open_window(hwnd: HWND) -> bool {
+    unsafe {
+        IsWindowVisible(hwnd).as_bool()
+            && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            // Store apps leave one of these behind after they're closed.
+            && class_name(hwnd) != "Windows.UI.Core.CoreWindow"
+    }
+}
+
 fn class_name(hwnd: HWND) -> String {
     let mut class = [0u16; 128];
     let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
@@ -172,28 +211,28 @@ fn describe(hwnd: HWND) -> String {
     let class = class_name(hwnd);
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    let exe = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-        .ok()
-        .and_then(|process| {
-            let mut buf = [0u16; 512];
-            let mut len = buf.len() as u32;
-            let got = unsafe {
-                QueryFullProcessImageNameW(
-                    process,
-                    PROCESS_NAME_WIN32,
-                    PWSTR(buf.as_mut_ptr()),
-                    &mut len,
-                )
-            };
-            unsafe {
-                let _ = CloseHandle(process);
-            }
-            got.ok()?;
-            let path = String::from_utf16_lossy(&buf[..len as usize]);
-            path.rsplit('\\').next().map(str::to_string)
-        })
-        .unwrap_or_else(|| format!("process {pid}"));
+    let exe = exe_name(pid).unwrap_or_else(|| format!("process {pid}"));
     format!("{exe} ({class})")
+}
+
+/// The file name of a running program, like "chrome.exe".
+fn exe_name(pid: u32) -> Option<String> {
+    // Longer than MAX_PATH, for programs in deep folders.
+    let mut buf = [0u16; 2048];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let got = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        got.ok()?;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    path.rsplit('\\').next().map(str::to_string)
 }
 
 /// Starts taking a picture of the web view; `done` gets the PNG (or `None`).
@@ -429,5 +468,54 @@ mod tests {
         assert!(!covers(&r(-8, -8, 1928, 1048), &left)); // maximized, taskbar shows
         assert!(!covers(&r(0, 0, 1920, 1080), &right));
         assert!(covers(&r(1920, 0, 4480, 1440), &right));
+    }
+
+    /// Lists this test program's own file name, then opens, minimizes, hides
+    /// and closes a small window.
+    #[test]
+    fn a_listed_app_counts_while_it_has_a_window() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, ShowWindow, SW_HIDE, SW_MINIMIZE, SW_SHOWNOACTIVATE,
+            WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        };
+        let me = exe_name(std::process::id()).unwrap();
+        assert!(me.starts_with("webwallpaper"), "{me}");
+        let list = vec!["eden.exe".to_string(), me.to_uppercase()];
+        assert_eq!(open_app(&list), None);
+
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Pause test"),
+                WS_OVERLAPPEDWINDOW,
+                50,
+                50,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let show = |how| unsafe {
+            let _ = ShowWindow(hwnd, how);
+        };
+        assert_eq!(open_app(&list), None, "not shown yet");
+        show(SW_SHOWNOACTIVATE);
+        assert_eq!(open_app(&list), Some(me.clone()), "in a small window");
+        assert_eq!(open_app(&["eden.exe".to_string()]), None, "not listed");
+        assert_eq!(open_app(&[]), None, "empty list");
+        show(SW_MINIMIZE);
+        assert_eq!(open_app(&list), Some(me.clone()), "minimized");
+        show(SW_HIDE);
+        assert_eq!(open_app(&list), None, "hidden, like in the tray");
+        show(SW_SHOWNOACTIVATE);
+        assert_eq!(open_app(&list), Some(me), "shown again");
+        unsafe { DestroyWindow(hwnd) }.unwrap();
+        assert_eq!(open_app(&list), None, "closed");
     }
 }

@@ -5,6 +5,7 @@ mod app;
 mod autostart;
 mod config;
 mod content;
+mod pause_apps;
 mod platform;
 mod store;
 mod themes;

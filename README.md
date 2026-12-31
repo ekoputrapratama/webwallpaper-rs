@@ -133,7 +133,8 @@ the app again) to open the window. It opens by itself the first time.
   from a file.
 - **Settings:** mute sound, zoom, show any web page instead of a theme, start
   when you sign in, and on Windows pause while a full-screen app or game is in
-  front and pick the desktop layer mode. Changes apply right away.
+  front or while an app you list is open, and pick the desktop layer mode.
+  Changes apply right away.
 
 With more than one screen, an **Apply to** picker appears at the top: choose
 a screen to give it its own theme or web page, or **All screens** to show the
@@ -150,6 +151,15 @@ one, so a video left full screen on one monitor still pauses everything. The
 wallpaper comes back live when the window closes, shrinks or is minimized.
 Your Windows wallpaper setting isn't changed. The log file records which
 window covered each screen.
+
+**Pause while these apps are open** (Windows): the same pause, for as long as
+an app on the list has a window open, even a small or minimized one. The list
+starts with two Nintendo Switch emulators, Fritchii (`fritchii.exe`) and Eden
+(`eden.exe`). Add others by program file name, with or without `.exe`, or paste
+the program's full path; remove them all to turn this off. An app that only sits
+in the tray doesn't count, and neither do Store apps that run inside Windows'
+own app frame, like Calculator. A theme you pick while an app is open plays for
+5 seconds before it pauses.
 
 ### Connecting to the theme store
 
