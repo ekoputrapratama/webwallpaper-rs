@@ -170,24 +170,31 @@ unsafe fn app_window_rect(hwnd: HWND) -> Option<RECT> {
 /// program with no window, like one that only sits in the tray, doesn't, or an
 /// app that starts with Windows would keep the wallpaper paused all day.
 pub fn open_app(list: &[String]) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let pids: BTreeSet<u32> = open_windows().into_iter().map(|(_, pid)| pid).collect();
+    pids.into_iter()
+        .filter_map(exe_name)
+        .find(|exe| pause_apps::contains(list, exe))
+}
+
+/// Every window that makes its app count as open, topmost first, with the id
+/// of the process it belongs to.
+pub fn open_windows() -> Vec<(HWND, u32)> {
     unsafe extern "system" fn visit(hwnd: HWND, out: LPARAM) -> BOOL {
         if unsafe { is_open_window(hwnd) } {
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            unsafe { (*(out.0 as *mut BTreeSet<u32>)).insert(pid) };
+            unsafe { (*(out.0 as *mut Vec<(HWND, u32)>)).push((hwnd, pid)) };
         }
         BOOL(1)
     }
-    if list.is_empty() {
-        return None;
-    }
-    let mut pids: BTreeSet<u32> = BTreeSet::new();
+    let mut out: Vec<(HWND, u32)> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(visit), LPARAM(&mut pids as *mut _ as isize));
+        let _ = EnumWindows(Some(visit), LPARAM(&mut out as *mut _ as isize));
     }
-    pids.into_iter()
-        .filter_map(exe_name)
-        .find(|exe| pause_apps::contains(list, exe))
+    out
 }
 
 /// True for a window its app shows the user, even if it's minimized.
@@ -217,6 +224,11 @@ fn describe(hwnd: HWND) -> String {
 
 /// The file name of a running program, like "chrome.exe".
 fn exe_name(pid: u32) -> Option<String> {
+    exe_path(pid)?.rsplit('\\').next().map(str::to_string)
+}
+
+/// The full path of a running program. `None` for system processes.
+pub fn exe_path(pid: u32) -> Option<String> {
     // Longer than MAX_PATH, for programs in deep folders.
     let mut buf = [0u16; 2048];
     let mut len = buf.len() as u32;
@@ -231,8 +243,7 @@ fn exe_name(pid: u32) -> Option<String> {
         let _ = CloseHandle(process);
         got.ok()?;
     }
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    path.rsplit('\\').next().map(str::to_string)
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// Starts taking a picture of the web view; `done` gets the PNG (or `None`).
@@ -445,6 +456,10 @@ pub fn thaw(webview: &WebView) {
     let _ = webview.set_visible(true);
 }
 
+/// Held by tests that open windows, since they look at the whole desktop.
+#[cfg(test)]
+pub static TEST_WINDOWS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +494,7 @@ mod tests {
             CreateWindowExW, DestroyWindow, ShowWindow, SW_HIDE, SW_MINIMIZE, SW_SHOWNOACTIVATE,
             WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
         };
+        let _alone = TEST_WINDOWS.lock();
         let me = exe_name(std::process::id()).unwrap();
         assert!(me.starts_with("webwallpaper"), "{me}");
         let list = vec!["eden.exe".to_string(), me.to_uppercase()];

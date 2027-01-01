@@ -21,7 +21,8 @@ use wry::http::{Request, Response, StatusCode};
 use crate::app::App;
 use crate::autostart;
 use crate::content::{self, Content};
-use crate::pause_apps;
+use crate::pause_apps::{self, RunningApp};
+use crate::platform;
 use crate::store::{self, StoreConfig, StoreItem};
 use crate::themes::{self, Theme};
 
@@ -61,6 +62,7 @@ enum Job {
         id: String,
         result: Result<Theme>,
     },
+    RunningApps(Vec<RunningApp>),
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -195,6 +197,7 @@ impl Ui {
                 out.extend(self.change_setting(app, str_arg("key"), &value)?);
                 out.push(self.state(app));
             }
+            "runningApps" => self.list_running_apps(),
             "addPauseApp" => {
                 pause_apps::add(&mut app.config.pause_apps, str_arg("name"))?;
                 app.config.save()?;
@@ -317,6 +320,15 @@ impl Ui {
         });
     }
 
+    fn list_running_apps(&self) {
+        let tx = self.tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Job::RunningApps(platform::running_apps()));
+            wake();
+        });
+    }
+
     fn start_install(&self, item: StoreItem) {
         let tx = self.tx.clone();
         let wake = self.wake.clone();
@@ -372,6 +384,9 @@ impl Ui {
                         })));
                     }
                 },
+                Job::RunningApps(apps) => {
+                    out.push(Effect::Send(json!({"type": "runningApps", "apps": apps})));
+                }
                 Job::Installed { id, result } => {
                     self.installing.remove(&id);
                     latest_progress.remove(&id);
@@ -553,6 +568,16 @@ mod tests {
             ui.handle(&mut app, r#"{"cmd":"installZip"}"#),
             vec![Effect::PickZip]
         );
+    }
+
+    #[test]
+    fn running_apps_come_back_after_a_wake() {
+        let (tx, rx) = channel();
+        let mut ui = Ui::new(Arc::new(move || tx.send(()).unwrap()));
+        let mut app = App::new(Config::default());
+        assert_eq!(ui.handle(&mut app, r#"{"cmd":"runningApps"}"#), vec![]);
+        rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(sends(&ui.poll(&mut app), "runningApps"));
     }
 
     #[test]

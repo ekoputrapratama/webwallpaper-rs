@@ -155,11 +155,12 @@ window covered each screen.
 **Pause while these apps are open** (Windows): the same pause, for as long as
 an app on the list has a window open, even a small or minimized one. The list
 starts with two Nintendo Switch emulators, Fritchii (`fritchii.exe`) and Eden
-(`eden.exe`). Add others by program file name, with or without `.exe`, or paste
-the program's full path; remove them all to turn this off. An app that only sits
-in the tray doesn't count, and neither do Store apps that run inside Windows'
-own app frame, like Calculator. A theme you pick while an app is open plays for
-5 seconds before it pauses.
+(`eden.exe`). **Choose a running app…** shows the apps running now to add from.
+You can also type a program file name, with or without `.exe`, or paste the
+program's full path. Remove them all to turn this off. An app that only sits in
+the tray doesn't count until it opens a window, and Store apps that run inside
+Windows' own app frame, like Calculator, never do. A theme you pick while an app
+is open plays for 5 seconds before it pauses.
 
 ### Connecting to the theme store
 

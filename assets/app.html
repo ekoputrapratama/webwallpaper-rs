@@ -143,6 +143,19 @@
   .modal h3 { margin: 0 0 6px; font-size: 16px; }
   .modal p { margin: 0 0 18px; color: var(--muted); }
   .modal .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .modal .pickbox { width: min(560px, 90vw); height: min(640px, 85vh); display: flex; flex-direction: column; }
+  .pickbox h3 { margin-bottom: 12px; }
+  .pickbox .search { flex: none; min-width: 0; }
+  .picklist { flex: 1; min-height: 160px; overflow-y: auto; margin: 12px 0 16px; }
+  .picklist h4 { margin: 14px 0 2px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .picklist h4:first-child { margin-top: 0; }
+  .picklist .note { color: var(--muted); font-size: 12.5px; }
+  .pick { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
+  .pick .who { flex: 1; min-width: 0; }
+  .pick .who div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick .who div:first-child { font-weight: 600; }
+  .pick .who div + div { color: var(--muted); font-size: 12.5px; }
+  .pick .btn { padding: 5px 12px; }
   .btn.danger-fill { background: var(--bad); border-color: var(--bad); color: #fff; }
   .toast {
     position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(20px); opacity: 0;
@@ -204,9 +217,10 @@
             <label class="switch"><input type="checkbox" id="set-pause"><span></span></label>
           </div>
           <div class="row" style="flex-wrap: wrap" data-only="windows">
-            <div class="label"><div id="apps-label">Pause while these apps are open</div><div class="hint">Pauses the wallpaper on every screen while one of them has a window open, even a small or minimized one. To add an app, type its program name, like eden.exe. Task Manager's Details tab shows it.</div></div>
+            <div class="label"><div id="apps-label">Pause while these apps are open</div><div class="hint">Pauses the wallpaper on every screen while one of them has a window open, even a small or minimized one. To add an app, choose it from the ones running now, or type its program name, like eden.exe.</div></div>
             <div class="applist" id="pause-apps" role="list" aria-labelledby="apps-label"></div>
             <div class="urlrow">
+              <button class="btn primary" id="pick-app">Choose a running app…</button>
               <input class="search" id="add-app" type="text" placeholder="Cemu.exe" aria-label="Program name" autocomplete="off" spellcheck="false">
               <button class="btn" id="add-app-btn">Add</button>
             </div>
@@ -281,6 +295,18 @@
   </div>
 </div>
 
+<div class="modal" id="picker" hidden>
+  <div class="box pickbox" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+    <h3 id="picker-title">Choose a running app</h3>
+    <input class="search" id="picker-search" type="search" placeholder="Search running apps" aria-label="Search running apps" autocomplete="off" spellcheck="false">
+    <div class="picklist" id="picker-list"></div>
+    <div class="actions">
+      <button class="btn" id="picker-refresh">Refresh</button>
+      <button class="btn primary" id="picker-done">Done</button>
+    </div>
+  </div>
+</div>
+
 <script>
 "use strict";
 const S = {
@@ -337,6 +363,7 @@ const handlers = {
     renderBrowse();
   },
   progress(m) { S.progress[m.id] = m; S.installing.add(m.id); updateProgress(m.id); },
+  runningApps(m) { runningApps = m.apps; renderPicker(); },
   installed(m) { delete S.progress[m.id]; S.installing.delete(m.id); },
   installFailed(m) { delete S.progress[m.id]; S.installing.delete(m.id); renderBrowse(); },
   toast(m) { toast(m.text, m.error); },
@@ -585,9 +612,49 @@ function renderPauseApps(apps) {
         onclick() { send({ cmd: "removePauseApp", name }); } }, "×"))) : ["No apps yet."]));
 }
 
+// The running apps to choose from; null while the app is looking.
+let runningApps = null;
+function findRunningApps() { runningApps = null; renderPicker(); send({ cmd: "runningApps" }); }
+function closePicker() { $("picker").hidden = true; $("pick-app").focus(); }
+$("pick-app").addEventListener("click", () => {
+  $("picker-search").value = ""; $("picker").hidden = false; $("picker-search").focus(); findRunningApps();
+});
+$("picker-refresh").addEventListener("click", findRunningApps);
+$("picker-done").addEventListener("click", closePicker);
+$("picker-search").addEventListener("input", renderPicker);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("picker").hidden) closePicker(); });
+
+function renderPicker() {
+  if ($("picker").hidden) return;
+  const list = $("picker-list");
+  if (!runningApps) { list.replaceChildren(h("div", { class: "note" }, "Looking for running apps…")); return; }
+  const listed = new Set((S.state.settings.pauseApps || []).map((a) => a.toLowerCase()));
+  const query = $("picker-search").value.trim().toLowerCase();
+  const shown = runningApps.filter((a) => [a.name, a.exe, a.title].join(" ").toLowerCase().includes(query));
+  const row = (a) => {
+    const added = listed.has(a.exe.toLowerCase());
+    const extra = a.title && a.title !== a.name ? a.exe + " · " + a.title : a.exe;
+    return h("div", { class: "pick" },
+      h("div", { class: "who" }, h("div", { title: a.name }, a.name), h("div", { title: extra }, extra)),
+      h("button", { class: "btn", disabled: added, "aria-label": `${added ? "Added" : "Add"} ${a.name}`,
+        onclick() { send({ cmd: "addPauseApp", name: a.exe }); } }, added ? "Added" : "Add"));
+  };
+  const open = shown.filter((a) => a.open), rest = shown.filter((a) => !a.open);
+  const kids = [];
+  if (open.length) kids.push(h("h4", {}, "Open now"), ...open.map(row));
+  if (rest.length) kids.push(h("h4", {}, "Running without a window"),
+    h("div", { class: "note" }, "These pause the wallpaper once they open a window."), ...rest.map(row));
+  if (!kids.length) kids.push(h("div", { class: "note" }, runningApps.length ? "No running apps match." : "No running apps found."));
+  const top = list.scrollTop, inList = list.contains(document.activeElement);
+  list.replaceChildren(...kids);
+  list.scrollTop = top;
+  if (inList) $("picker-search").focus({ preventScroll: true }); // the pressed button is gone
+}
+
 function renderSettings() {
   const st = S.state, s = st.settings;
   renderPauseApps(s.pauseApps || []);
+  renderPicker();
   $("set-mute").checked = s.mute;
   $("set-pause").checked = s.pauseFullscreen;
   $("set-idle").checked = s.pauseIdle;
